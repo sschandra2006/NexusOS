@@ -1,0 +1,9 @@
+[project]
+name = "nexus-api"
+version = "0.1.0"
+description = "NexusOS local-first personal AI manager backend"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

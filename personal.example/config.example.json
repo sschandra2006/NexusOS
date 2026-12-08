@@ -1,0 +1,16 @@
+{
+  "autonomy_level": 3,
+  "default_target_roles": [
+    "Software Engineer",
+    "AI Engineer"
+  ],
+  "preferred_locations": [
+    "Remote",
+    "India"
+  ],
+  "share_default_platforms": [
+    "linkedin",
+    "github"
+  ],
+  "require_approval_for_external_actions": true
+}

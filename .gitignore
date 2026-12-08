@@ -1,0 +1,49 @@
+# ==============================================================================
+# NEXUS Personal AI Operating System — .gitignore
+# CRITICAL: Everything personal to the user lives in `personal/` and is ignored.
+# ==============================================================================
+
+# Single gitignored personal data vault (profile, resumes, tokens, db, vectors, jobs, logs)
+personal/
+/personal/**
+
+# Secrets and environment overrides
+.env
+.env.*
+!.env.example
+*.enc
+*.key
+*.pem
+master.key
+oauth_tokens*
+
+# Local databases and vector indices (fallback safeguard)
+*.db
+*.sqlite
+*.sqlite3
+*.jsonl
+chroma/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+node_modules/
+apps/web/dist/
+apps/web/.vite/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
