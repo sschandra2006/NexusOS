@@ -56,10 +56,37 @@ class AssistantChatRequest(BaseModel):
 
 
 class ConnectAccountRequest(BaseModel):
+    account_id: str = ""
     account_label: str = ""
     access_token: str = ""
     refresh_token: str = ""
+    auth_tier: str = ""
+    autonomy_level: int = 3
+    site_url: str = ""
     extra: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AccountAutonomyUpdate(BaseModel):
+    autonomy_level: int = Field(ge=1, le=4)
+    is_frozen: Optional[bool] = None
+
+
+class BrowserAccountCreateRequest(BaseModel):
+    account_label: str
+    site_url: str
+    autonomy_level: int = Field(default=3, ge=1, le=4)
+
+
+class CloudflareDnsUpdateRequest(BaseModel):
+    account_id: str = ""
+    zone_id: str
+    zone_name: str = ""
+    record_id: str = ""
+    record_type: str = "A"
+    name: str
+    content: str
+    proxied: bool = False
+    ttl: int = 1
 
 
 class JobSearchRequest(BaseModel):
@@ -113,6 +140,7 @@ class GitHubReadmePolishRequest(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     decision: str  # approve, reject, cancel
     edited_payload: Optional[Dict[str, Any]] = None
+    channel: str = "local"  # local | remote
 
 
 class RecruitmentAnalyzeRequest(BaseModel):
@@ -120,3 +148,37 @@ class RecruitmentAnalyzeRequest(BaseModel):
     subject: str
     body: str
     linked_application_id: Optional[int] = None
+
+
+class LinkedInProfileDraftRequest(BaseModel):
+    target_role: str = ""
+    focus_notes: str = ""
+
+
+class MeetingBriefRequest(BaseModel):
+    title: str
+    meeting_url: str = ""
+    scheduled_at: str = ""
+    attendees: List[str] = Field(default_factory=list)
+    context_notes: str = ""
+
+
+class MeetingSummarizeRequest(BaseModel):
+    transcript: str
+
+
+class AntigravityDispatchRequest(BaseModel):
+    command_text: str
+    target_project: str = ""
+    mode: str = "plan"  # plan | accept-edits
+    execute: bool = False
+
+
+class McpServerEntryRequest(BaseModel):
+    id: str
+    name: str
+    command: str
+    args: List[str] = Field(default_factory=list)
+    enabled: bool = False
+    risk_tier: str = "high"
+    description: str = ""

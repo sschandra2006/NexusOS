@@ -1,0 +1,10 @@
+{
+  "name": "NEXUS Mobile Remote",
+  "short_name": "NEXUS",
+  "description": "Thin command-only remote for NEXUS Desktop. Zero local models or secrets on your phone.",
+  "start_url": "/mobile",
+  "scope": "/mobile",
+  "display": "standalone",
+  "background_color": "#070709",
+  "theme_color": "#dc2626"
+}

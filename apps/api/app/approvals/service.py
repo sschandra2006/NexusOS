@@ -5,17 +5,24 @@ from typing import Any, Dict, List, Optional
 from sqlmodel import Session, select
 
 from app.connectors.registry import ConnectorRegistry
-from app.core.security import compute_payload_hash
+from app.core.security import (
+    classify_risk_tier,
+    compute_expiry_iso,
+    compute_payload_hash,
+    is_expired_iso,
+    is_remote_approvable,
+)
 from app.core.vault import VaultManager
-from app.models.db import ApprovalItem, ShareItem, utc_now_iso
+from app.models.db import ApprovalItem, ConnectedAccount, ShareItem, utc_now_iso
 
 
 class ApprovalService:
-    """Queues external side effects and executes only after explicit payload-bound approval."""
+    """Queues external side effects and executes only after explicit payload/frame/expiry-bound approval."""
 
-    def __init__(self, vault: VaultManager, registry: ConnectorRegistry) -> None:
+    def __init__(self, vault: VaultManager, registry: ConnectorRegistry, default_ttl_sec: int = 300) -> None:
         self.vault = vault
         self.registry = registry
+        self.default_ttl_sec = default_ttl_sec
 
     def enqueue(
         self,
@@ -25,17 +32,31 @@ class ApprovalService:
         summary: str,
         payload: Dict[str, Any],
         target_account: str = "",
+        account_id: str = "",
         source_refs: Optional[List[str]] = None,
+        window_hwnd: str = "",
+        frame_sha256: str = "",
+        dpi_scale: float = 1.0,
+        crop_rect: Optional[Dict[str, Any]] = None,
+        ttl_sec: Optional[int] = None,
     ) -> ApprovalItem:
         payload_hash = compute_payload_hash(payload)
+        risk_tier = classify_risk_tier(action_type, target_platform)
         item = ApprovalItem(
             action_type=action_type,
             target_platform=target_platform,
             target_account=target_account,
+            account_id=account_id,
+            risk_tier=risk_tier,
             summary=summary,
             payload_json=json.dumps(payload, ensure_ascii=False),
             payload_hash=payload_hash,
             source_refs_json=json.dumps(source_refs or [], ensure_ascii=False),
+            window_hwnd=window_hwnd,
+            frame_sha256=frame_sha256,
+            dpi_scale=dpi_scale,
+            crop_rect_json=json.dumps(crop_rect or {}, ensure_ascii=False),
+            expires_at=compute_expiry_iso(ttl_sec or self.default_ttl_sec),
             status="pending",
         )
         session.add(item)
@@ -47,6 +68,8 @@ class ApprovalService:
                 "approval_id": item.id,
                 "action_type": action_type,
                 "target_platform": target_platform,
+                "account_id": account_id,
+                "risk_tier": risk_tier,
                 "payload_hash": payload_hash,
             },
         )
@@ -58,6 +81,7 @@ class ApprovalService:
         approval_id: int,
         decision: str,
         edited_payload: Optional[Dict[str, Any]] = None,
+        channel: str = "local",
     ) -> ApprovalItem:
         item = session.get(ApprovalItem, approval_id)
         if not item:
@@ -75,21 +99,45 @@ class ApprovalService:
             self._sync_share_item(session, item, status=item.status)
             self.vault.append_audit(
                 f"approval_{item.status}",
-                {"approval_id": item.id, "target_platform": item.target_platform},
+                {"approval_id": item.id, "target_platform": item.target_platform, "channel": channel},
             )
             return item
 
         if decision != "approve":
             raise ValueError("Decision must be 'approve', 'reject', or 'cancel'.")
 
+        # Expiry guard
+        if item.expires_at and is_expired_iso(item.expires_at):
+            item.status = "expired"
+            item.decided_at = utc_now_iso()
+            session.add(item)
+            session.commit()
+            raise ValueError(f"Approval item {approval_id} has expired and must be re-queued.")
+
+        # Critical risk guard — cannot be bypassed from remote/phone channel
+        if channel == "remote" and not is_remote_approvable(item.risk_tier):
+            raise ValueError(
+                f"Action risk tier '{item.risk_tier}' requires physical local confirmation on your PC."
+            )
+
+        # Frozen account guard
+        if item.account_id:
+            acc = session.exec(
+                select(ConnectedAccount).where(ConnectedAccount.account_id == item.account_id)
+            ).first()
+            if acc and acc.is_frozen:
+                raise ValueError(f"Account '{item.account_id}' is frozen. Unfreeze before approving.")
+
         payload = json.loads(item.payload_json)
         if edited_payload is not None:
             new_hash = compute_payload_hash(edited_payload)
             if new_hash != item.payload_hash:
-                # Re-bind payload cleanly when user explicitly edits during review
                 item.payload_json = json.dumps(edited_payload, ensure_ascii=False)
                 item.payload_hash = new_hash
                 payload = edited_payload
+
+        if item.account_id and "account_id" not in payload:
+            payload["account_id"] = item.account_id
 
         connector = self.registry.get(item.target_platform)
         result = connector.execute_approved_action(item.action_type, payload)
@@ -113,6 +161,8 @@ class ApprovalService:
                 "approval_id": item.id,
                 "action_type": item.action_type,
                 "target_platform": item.target_platform,
+                "risk_tier": item.risk_tier,
+                "channel": channel,
                 "result_status": result.get("status", "unknown"),
             },
         )

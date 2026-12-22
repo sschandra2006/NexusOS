@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070709" />
+  <link rel="manifest" href="/mobile/manifest.json" />
+  <title>NEXUS Mobile — Remote</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070709;
+      --surface: #0f0f13;
+      --border: rgba(255,255,255,0.09);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --red: #dc2626;
+      --red-dim: rgba(220,38,38,0.16);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(10,10,13,0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; letter-spacing: 0.02em; }
+    .dot { width: 8px; height: 8px; border-radius: 99px; background: #52525b; }
+    .dot.on { background: var(--red); box-shadow: 0 0 10px var(--red); }
+    .pill {
+      font-size: 11px; padding: 4px 10px; border-radius: 99px;
+      border: 1px solid var(--border); background: #141418; color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    main { flex: 1; padding: 16px; max-width: 540px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 14px;
+    }
+    .offline {
+      border-color: rgba(220,38,38,0.35); background: rgba(127,29,29,0.14);
+      font-size: 13px; line-height: 1.45; color: #fecaca;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .grow { flex: 1; }
+    input, textarea {
+      width: 100%; background: #09090c; color: var(--text);
+      border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 14px; font-size: 15px; outline: none;
+    }
+    input:focus, textarea:focus { border-color: rgba(220,38,38,0.65); }
+    button {
+      border: 1px solid var(--border); border-radius: 12px;
+      background: #18181d; color: var(--text); padding: 11px 14px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    button.primary { background: var(--red); border-color: var(--red); color: #fff; }
+    button.stop { background: #450a0a; border-color: #991b1b; color: #fecaca; width: 100%; padding: 14px; font-size: 14px; letter-spacing: 0.03em; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .reply { font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+    .trace {
+      margin-top: 8px; font-size: 11px; color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      display: flex; flex-wrap: wrap; gap: 6px;
+    }
+    .chip { background: #16161b; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+    .approval { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+    .small { font-size: 12px; color: var(--muted); }
+    .hist-item { border-top: 1px solid var(--border); padding: 8px 0; font-size: 13px; }
+    .hist-item:first-child { border-top: none; padding-top: 0; }
+    .quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .quick button { text-align: left; font-weight: 500; font-size: 12px; background: #121216; padding: 10px 12px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="statusDot" class="dot"></span>
+      <span>NEXUS Mobile</span>
+    </div>
+    <div class="row">
+      <span id="modelPill" class="pill">Checking...</span>
+      <button id="tokenBtn" title="Pairing Token" style="padding:5px 9px;font-size:11px;">Key</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="offlineBanner" class="card offline hidden">
+      <strong>NEXUS Desktop is offline.</strong><br/>
+      Models and actions only run when your desktop app is open. Start NEXUS on your PC and tap Retry.
+      <div style="margin-top:10px;"><button id="retryBtn">Retry Connection</button></div>
+    </div>
+
+    <div class="card">
+      <div class="small" style="margin-bottom:8px;">Send a command to your Desktop (zero AI runs on phone)</div>
+      <form id="cmdForm" style="display:flex;flex-direction:column;gap:10px;">
+        <textarea id="cmdInput" rows="2" placeholder="e.g. Open YouTube in Chrome, or summarize my tasks..."></textarea>
+        <div class="row">
+          <button type="button" id="micBtn" style="min-width:86px;">Mic</button>
+          <button type="submit" id="sendBtn" class="primary grow">Send to Desktop</button>
+        </div>
+      </form>
+      <div id="latestBox" class="hidden" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px;">
+        <div id="latestReply" class="reply"></div>
+        <div id="latestTrace" class="trace"></div>
+      </div>
+    </div>
+
+    <div class="quick">
+      <button data-q="Open YouTube, search for Muse Asia, open its channel and play an anime video">Muse Asia Anime</button>
+      <button data-q="Open YouTube, search for aeroplane and play it">Play Aeroplane</button>
+      <button data-q="Open Notepad">Open Notepad</button>
+      <button data-q="Give me a quick status check">Quick Status</button>
+    </div>
+
+    <div id="approvalsCard" class="card hidden">
+      <div class="small" style="font-weight:600;color:#fca5a5;">Pending Approvals (Desktop Queue)</div>
+      <div id="approvalsList"></div>
+    </div>
+
+    <div class="card">
+      <button id="stopBtn" class="stop">EMERGENCY STOP DESKTOP</button>
+      <div class="small" style="margin-top:8px;text-align:center;">
+        Critical actions (passwords, payments, deletions) always require your PC.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="small" style="margin-bottom:8px;font-weight:600;">Recent Mobile Commands</div>
+      <div id="historyList" class="small">No commands yet.</div>
+    </div>
+  </main>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/mobile/sw.js').catch(() => {});
+    }
+
+    const tokenKey = 'nexus_mobile_token';
+    const els = {
+      dot: document.getElementById('statusDot'),
+      pill: document.getElementById('modelPill'),
+      offline: document.getElementById('offlineBanner'),
+      retry: document.getElementById('retryBtn'),
+      tokenBtn: document.getElementById('tokenBtn'),
+      form: document.getElementById('cmdForm'),
+      input: document.getElementById('cmdInput'),
+      mic: document.getElementById('micBtn'),
+      send: document.getElementById('sendBtn'),
+      latestBox: document.getElementById('latestBox'),
+      latestReply: document.getElementById('latestReply'),
+      latestTrace: document.getElementById('latestTrace'),
+      approvalsCard: document.getElementById('approvalsCard'),
+      approvalsList: document.getElementById('approvalsList'),
+      stop: document.getElementById('stopBtn'),
+      history: document.getElementById('historyList'),
+    };
+
+    let online = false;
+
+    function headers() {
+      const h = { 'Content-Type': 'application/json' };
+      const t = localStorage.getItem(tokenKey);
+      if (t) h['Authorization'] = 'Bearer ' + t;
+      return h;
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const res = await fetch(url, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function setOffline() {
+      online = false;
+      els.dot.classList.remove('on');
+      els.pill.textContent = 'Offline';
+      els.offline.classList.remove('hidden');
+      els.send.disabled = true;
+      els.mic.disabled = true;
+    }
+
+    function renderApprovals(items) {
+      if (!items || !items.length) {
+        els.approvalsCard.classList.add('hidden');
+        return;
+      }
+      els.approvalsCard.classList.remove('hidden');
+      els.approvalsList.innerHTML = items.map((a) => `
+        <div class="approval">
+          <div style="font-size:13px;font-weight:500;">${escapeHtml(a.summary)}</div>
+          <div class="small">${escapeHtml(a.action_type)} · risk: ${escapeHtml(a.risk_tier)}</div>
+          <div class="row" style="margin-top:8px;">
+            ${a.remote_allowed ? `<button class="primary" onclick="decideApproval(${a.id}, 'approve')">Approve</button>` : `<span class="small" style="color:#fca5a5;">Approve on PC only</span>`}
+            <button onclick="decideApproval(${a.id}, 'reject')">Reject</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    window.decideApproval = async (id, dec) => {
+      try {
+        await apiFetch(`/api/mobile/approvals/${id}/${dec}`, { method: 'POST' });
+        refresh();
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+
+    async function refresh() {
+      try {
+        const s = await apiFetch('/api/mobile/status');
+        online = true;
+        els.dot.classList.add('on');
+        els.pill.textContent = s.active_model || 'online';
+        els.offline.classList.add('hidden');
+        els.send.disabled = false;
+        els.mic.disabled = false;
+        renderApprovals(s.pending_approvals);
+
+        const hist = await apiFetch('/api/mobile/history');
+        els.history.innerHTML = hist.length
+          ? hist.slice(0, 8).map((h) => `
+              <div class="hist-item">
+                <div style="color:#e4e4e7;font-weight:500;">${escapeHtml(h.command_text)}</div>
+                <div class="small">${escapeHtml(h.status)} · ${escapeHtml((h.result_summary || '').slice(0, 120))}</div>
+              </div>
+            `).join('')
+          : 'No commands yet.';
+      } catch {
+        setOffline();
+      }
+    }
+
+    async function sendCommand(text) {
+      const cmd = (text || '').trim();
+      if (!cmd) return;
+      els.send.disabled = true;
+      els.send.textContent = 'Sending...';
+      try {
+        const res = await apiFetch('/api/mobile/command', {
+          method: 'POST',
+          body: JSON.stringify({ command: cmd }),
+        });
+        els.latestBox.classList.remove('hidden');
+        els.latestReply.textContent = res.reply || 'Done.';
+        const t = res.decision_trace;
+        els.latestTrace.innerHTML = t ? `
+          <span class="chip">S1: ${escapeHtml(t.system1_route)} (${Math.round((t.confidence || 0)*100)}%)</span>
+          <span class="chip">risk: ${escapeHtml(t.risk_tier)}</span>
+          <span class="chip">saved: ${t.attention ? t.attention.tokens_saved : 0} tok</span>
+          <span class="chip">S2: ${t.escalated_to_system2 ? 'yes' : 'bypass'}</span>
+          <span class="chip">${t.latency_ms} ms</span>
+        ` : '';
+        els.input.value = '';
+        refresh();
+      } catch (e) {
+        els.latestBox.classList.remove('hidden');
+        els.latestReply.textContent = 'Error: ' + e.message;
+      } finally {
+        els.send.disabled = !online;
+        els.send.textContent = 'Send to Desktop';
+      }
+    }
+
+    els.form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendCommand(els.input.value);
+    });
+
+    document.querySelectorAll('.quick button').forEach((b) => {
+      b.addEventListener('click', () => sendCommand(b.dataset.q));
+    });
+
+    els.stop.addEventListener('click', async () => {
+      try {
+        await Promise.all([
+          apiFetch('/api/mobile/stop', { method: 'POST' }),
+          apiFetch('/api/graph/stop', { method: 'POST' }).catch(() => null),
+        ]);
+        els.latestBox.classList.remove('hidden');
+        els.latestReply.textContent = 'Emergency Stop sent to NEXUS Desktop.';
+        refresh();
+      } catch (e) {
+        alert('Stop failed: ' + e.message);
+      }
+    });
+
+    els.retry.addEventListener('click', refresh);
+
+    els.tokenBtn.addEventListener('click', () => {
+      const current = localStorage.getItem(tokenKey) || '';
+      const next = prompt('Enter Desktop NEXUS_REMOTE_TOKEN (leave blank for localhost):', current);
+      if (next !== null) {
+        if (next.trim()) localStorage.setItem(tokenKey, next.trim());
+        else localStorage.removeItem(tokenKey);
+        refresh();
+      }
+    });
+
+    // Mobile voice input (browser Web Speech API — works on localhost or HTTPS)
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    els.mic.addEventListener('click', () => {
+      if (!SR) {
+        const isHttpLan = location.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(location.hostname);
+        alert(
+          isHttpLan
+            ? 'Phone voice input requires HTTPS over Wi-Fi (use mkcert or Tailscale HTTPS).'
+            : 'Voice input requires Chrome or Safari.'
+        );
+        return;
+      }
+      const r = new SR();
+      r.lang = 'en-US';
+      els.mic.textContent = 'Listening...';
+      r.onresult = (ev) => {
+        const text = ev.results?.[0]?.[0]?.transcript || '';
+        els.input.value = text;
+        if (text) sendCommand(text);
+      };
+      r.onerror = (ev) => {
+        els.mic.textContent = 'Mic';
+        alert('Mic error: ' + ev.error);
+      };
+      r.onend = () => { els.mic.textContent = 'Mic'; };
+      r.start();
+    });
+
+    refresh();
+    setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 5000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "NEXUS — Personal AI Operating System",
+  "short_name": "NEXUS",
+  "description": "Local-first personal AI operating system for accounts, desktop control, jobs, meetings, and remote Antigravity orchestration.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070709",
+  "theme_color": "#dc2626"
+}

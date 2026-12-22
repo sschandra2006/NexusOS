@@ -2,4 +2,69 @@
 
 :root {
   color-scheme: dark;
+  --nexus-bg: #070709;
+  --nexus-surface: #0f0f12;
+  --nexus-surface-2: #16161b;
+  --nexus-border: rgba(255, 255, 255, 0.08);
+  --nexus-border-strong: rgba(220, 38, 38, 0.32);
+  --nexus-ink: #f4f4f5;
+  --nexus-muted: #8b8b96;
+  --nexus-accent: #dc2626;
+  --nexus-accent-hover: #ef4444;
+  --nexus-accent-soft: rgba(220, 38, 38, 0.14);
+}
+
+html,
+body {
+  background-color: var(--nexus-bg);
+  color: var(--nexus-ink);
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Clean matte obsidian-black surfaces — disciplined red accents, zero neon slop */
+.nexus-glass {
+  background: #0f0f12;
+  border: 1px solid var(--nexus-border);
+}
+
+.nexus-glass-strong {
+  background: rgba(12, 12, 15, 0.97);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.82), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.nexus-pill-active {
+  border-color: rgba(220, 38, 38, 0.45);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(220, 38, 38, 0.18);
+}
+
+.nexus-hairline {
+  border-color: var(--nexus-border);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(220, 38, 38, 0.45);
+}
+
+@keyframes nexus-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.05); opacity: 1; }
+}
+
+.nexus-orb-fallback {
+  animation: nexus-breathe 3.6s ease-in-out infinite;
 }

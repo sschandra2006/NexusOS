@@ -41,6 +41,14 @@ apps/web/dist/
 apps/web/.vite/
 *.tsbuildinfo
 
+# Rust build artifacts
+target/
+**/target/
+
+# Cloned third-party workflow / reference repos (inspect locally in vendor/)
+vendor/
+/vendor/**
+
 # OS / Editor
 .DS_Store
 Thumbs.db

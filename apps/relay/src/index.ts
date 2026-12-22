@@ -1,0 +1,351 @@
+/**
+ * NEXUS Store-and-Forward Mobile Command Relay (Cloudflare Worker + D1).
+ *
+ * Security model:
+ * - Separate high-entropy secrets (set via `wrangler secret put`):
+ *     MOBILE_TOKEN  -> can ONLY enqueue, list, and cancel queued commands
+ *     DESKTOP_TOKEN -> can claim pending commands, post results, and send heartbeats
+ * - Zero AI models and zero vault credentials stored in the cloud.
+ * - Constant-time token comparison via Web Crypto SHA-256 + timingSafeEqual fallback.
+ * - Atomic `queued -> claimed` transitions prevent double execution on Desktop.
+ * - Daily cron prunes completed/expired rows older than 14 days.
+ */
+
+export interface Env {
+  DB: D1Database;
+  MOBILE_TOKEN: string;
+  DESKTOP_TOKEN: string;
+}
+
+const MAX_COMMAND_CHARS = 2000;
+const DEFAULT_TTL_HOURS = 12;
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function bearerEquals(authHeader: string | null, expectedSecret: string | undefined): Promise<boolean> {
+  if (!authHeader || !expectedSecret) return false;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const provided = match[1].trim();
+  if (!provided) return false;
+  const [a, b] = await Promise.all([sha256Hex(provided), sha256Hex(expectedSecret)]);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+const MOBILE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070709" />
+  <title>NEXUS Mobile Relay</title>
+  <style>
+    :root { color-scheme: dark; --bg:#070709; --card:#0f0f13; --bd:rgba(255,255,255,0.09); --red:#dc2626; --muted:#a1a1aa; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:#f4f4f5; }
+    header { position:sticky; top:0; background:rgba(10,10,13,.92); backdrop-filter:blur(10px); border-bottom:1px solid var(--bd); padding:14px 16px; display:flex; align-items:center; justify-content:space-between; }
+    .dot { width:8px; height:8px; border-radius:99px; background:#52525b; display:inline-block; margin-right:8px; }
+    .dot.on { background:var(--red); box-shadow:0 0 10px var(--red); }
+    main { max-width:520px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
+    .card { background:var(--card); border:1px solid var(--bd); border-radius:16px; padding:14px; }
+    textarea, select, input { width:100%; background:#09090c; color:#f4f4f5; border:1px solid var(--bd); border-radius:12px; padding:10px 12px; font-size:15px; }
+    .row { display:flex; gap:8px; align-items:center; margin-top:10px; }
+    button { border:1px solid var(--bd); background:#18181d; color:#f4f4f5; border-radius:12px; padding:10px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+    button.primary { background:var(--red); border-color:var(--red); flex:1; }
+    .small { font-size:12px; color:var(--muted); }
+    .item { border-top:1px solid var(--bd); padding:10px 0; }
+    .item:first-child { border-top:none; padding-top:0; }
+    .badge { font-family:ui-monospace,monospace; font-size:10px; padding:2px 6px; border-radius:6px; background:#18181d; border:1px solid var(--bd); color:#d4d4d8; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><span id="dot" class="dot"></span><strong>NEXUS Mobile Relay</strong></div>
+    <button id="keyBtn" style="padding:5px 10px;font-size:11px;">Pair Key</button>
+  </header>
+  <main>
+    <div class="card">
+      <div id="hbText" class="small">Checking desktop status...</div>
+    </div>
+    <div class="card">
+      <form id="f">
+        <textarea id="cmd" rows="2" placeholder="Send a command (stored safely even if your PC is off)..."></textarea>
+        <div class="row">
+          <select id="ttl" style="width:110px;font-size:12px;">
+            <option value="1">TTL: 1h</option>
+            <option value="12" selected>TTL: 12h</option>
+            <option value="72">TTL: 3d</option>
+          </select>
+          <button type="button" id="micBtn">Mic</button>
+          <button type="submit" class="primary">Queue Command</button>
+        </div>
+      </form>
+      <div id="msg" class="small" style="margin-top:8px;"></div>
+    </div>
+    <div class="card">
+      <div class="small" style="font-weight:600;margin-bottom:8px;">Command Mailbox</div>
+      <div id="list" class="small">No commands yet.</div>
+    </div>
+  </main>
+  <script>
+    const KEY = 'nexus_relay_mobile_token';
+    const tok = () => localStorage.getItem(KEY) || '';
+    const esc = (s) => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    async function api(path, opts={}) {
+      const r = await fetch(path, { ...opts, headers: { 'Content-Type':'application/json', 'Authorization':'Bearer '+tok(), ...(opts.headers||{}) } });
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+      return d;
+    }
+    async function refresh() {
+      if (!tok()) { document.getElementById('hbText').textContent = 'Tap Pair Key to enter your MOBILE_TOKEN.'; return; }
+      try {
+        const d = await api('/api/relay/commands');
+        const hb = d.desktop;
+        const recent = hb && hb.last_seen_at && (Date.now() - Date.parse(hb.last_seen_at)) < 90000;
+        document.getElementById('dot').className = recent ? 'dot on' : 'dot';
+        document.getElementById('hbText').textContent = recent
+          ? 'Desktop ONLINE (' + (hb.active_model || 'idle') + ' · ' + (hb.vram_mb || 0) + ' MB VRAM)'
+          : 'Desktop OFFLINE — commands are stored and run on next Desktop Start Check.';
+        const list = document.getElementById('list');
+        if (!d.commands.length) { list.textContent = 'No commands yet.'; return; }
+        list.innerHTML = d.commands.map(c =>
+          '<div class="item">' +
+            '<div style="display:flex;justify-content:space-between;gap:8px;"><strong>'+esc(c.command_text)+'</strong><span class="badge">'+esc(c.status)+'</span></div>' +
+            (c.result_summary ? '<div class="small" style="margin-top:4px;color:#e4e4e7;">'+esc(c.result_summary)+'</div>' : '') +
+            '<div class="small" style="margin-top:4px;">'+esc(String(c.created_at||'').slice(0,19).replace('T',' ')) +
+            (c.status==='queued' ? ' · <a href="#" style="color:#fca5a5;" onclick="cancelCmd(\\''+esc(c.id)+'\\');return false;">Cancel</a>' : '') + '</div>' +
+          '</div>'
+        ).join('');
+      } catch (e) {
+        document.getElementById('hbText').textContent = 'Relay error: ' + e.message;
+      }
+    }
+    window.cancelCmd = async (id) => { try { await api('/api/relay/commands/' + encodeURIComponent(id), { method:'DELETE' }); refresh(); } catch (e) { alert(e.message); } };
+    document.getElementById('keyBtn').onclick = () => {
+      const next = prompt('Enter MOBILE_TOKEN for NEXUS Relay:', tok());
+      if (next !== null) { if (next.trim()) localStorage.setItem(KEY, next.trim()); else localStorage.removeItem(KEY); refresh(); }
+    };
+    document.getElementById('f').onsubmit = async (e) => {
+      e.preventDefault();
+      const text = document.getElementById('cmd').value.trim();
+      const ttl = Number(document.getElementById('ttl').value || 12);
+      if (!text) return;
+      try {
+        await api('/api/relay/commands', { method:'POST', body: JSON.stringify({ id: crypto.randomUUID(), command_text: text, ttl_hours: ttl }) });
+        document.getElementById('cmd').value = '';
+        document.getElementById('msg').textContent = 'Stored in mailbox — Desktop will execute automatically when online.';
+        refresh();
+      } catch (err) { document.getElementById('msg').textContent = 'Error: ' + err.message; }
+    };
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    document.getElementById('micBtn').onclick = () => {
+      if (!SR) { alert('Voice input requires Chrome or Safari on HTTPS.'); return; }
+      const r = new SR(); r.lang = 'en-US';
+      const btn = document.getElementById('micBtn'); btn.textContent = '...';
+      r.onresult = (ev) => { const t = ev.results?.[0]?.[0]?.transcript || ''; document.getElementById('cmd').value = t; };
+      r.onend = () => { btn.textContent = 'Mic'; };
+      r.onerror = () => { btn.textContent = 'Mic'; };
+      r.start();
+    };
+    refresh();
+    setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+  </script>
+</body>
+</html>`;
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    // Serve thin HTTPS Mobile PWA (zero secrets in HTML)
+    if (method === 'GET' && (path === '/' || path === '/mobile' || path === '/mobile/')) {
+      return new Response(MOBILE_HTML, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' },
+      });
+    }
+
+    if (method === 'GET' && path === '/api/health') {
+      return json({ ok: true, service: 'nexus-relay' });
+    }
+
+    const auth = request.headers.get('Authorization');
+
+    // --- Mobile endpoints (MOBILE_TOKEN only) ---
+    if (path === '/api/relay/commands' && method === 'POST') {
+      if (!(await bearerEquals(auth, env.MOBILE_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const text = String(body.command_text ?? '').trim();
+      if (!text || text.length > MAX_COMMAND_CHARS) {
+        return json({ error: `command_text must be 1..${MAX_COMMAND_CHARS} chars` }, 400);
+      }
+      const id = String(body.id || crypto.randomUUID()).slice(0, 80);
+      const deviceId = String(body.device_id || 'mobile').slice(0, 80);
+      const ttlHours = Math.max(1, Math.min(168, Number(body.ttl_hours ?? DEFAULT_TTL_HOURS) || DEFAULT_TTL_HOURS));
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const expiresIso = new Date(now.getTime() + ttlHours * 3600 * 1000).toISOString();
+      const enc = body.payload_enc ? 1 : 0;
+      const nonce = body.nonce ? String(body.nonce).slice(0, 128) : null;
+
+      await env.DB.prepare(
+        `INSERT INTO command_queue
+          (id, device_id, command_text, payload_enc, nonce, status, expires_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?7)
+         ON CONFLICT(id) DO NOTHING`
+      )
+        .bind(id, deviceId, text, enc, nonce, expiresIso, nowIso)
+        .run();
+
+      console.log(JSON.stringify({ event: 'command_queued', id, deviceId, ttlHours }));
+      return json({ id, status: 'queued', expires_at: expiresIso, created_at: nowIso }, 201);
+    }
+
+    if (path === '/api/relay/commands' && method === 'GET') {
+      if (!(await bearerEquals(auth, env.MOBILE_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      const rows = await env.DB.prepare(
+        `SELECT id, device_id, command_text, payload_enc, nonce, status, result_summary, provider, decision_route, created_at, expires_at, finished_at
+         FROM command_queue ORDER BY created_at DESC LIMIT 30`
+      ).all();
+      const hb = await env.DB.prepare(
+        `SELECT desktop_id, status, active_model, vram_mb, last_seen_at FROM desktop_heartbeat WHERE desktop_id = 'primary'`
+      ).first();
+      return json({ commands: rows.results ?? [], desktop: hb ?? null });
+    }
+
+    const delMatch = path.match(/^\/api\/relay\/commands\/([^/]+)$/);
+    if (delMatch && method === 'DELETE') {
+      if (!(await bearerEquals(auth, env.MOBILE_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      const id = decodeURIComponent(delMatch[1]);
+      const res = await env.DB.prepare(
+        `DELETE FROM command_queue WHERE id = ?1 AND status = 'queued'`
+      )
+        .bind(id)
+        .run();
+      return json({ deleted: (res.meta?.changes ?? 0) > 0, id });
+    }
+
+    // --- Desktop endpoints (DESKTOP_TOKEN only) ---
+    if (path === '/api/relay/heartbeat' && method === 'POST') {
+      if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+      await env.DB.prepare(
+        `INSERT INTO desktop_heartbeat (desktop_id, status, active_model, vram_mb, last_seen_at)
+         VALUES ('primary', ?1, ?2, ?3, ?4)
+         ON CONFLICT(desktop_id) DO UPDATE SET
+           status = excluded.status,
+           active_model = excluded.active_model,
+           vram_mb = excluded.vram_mb,
+           last_seen_at = excluded.last_seen_at`
+      )
+        .bind(
+          String(body.status || 'online').slice(0, 32),
+          String(body.active_model || 'idle').slice(0, 80),
+          Number(body.vram_mb || 0),
+          nowIso
+        )
+        .run();
+      return json({ ok: true, last_seen_at: nowIso });
+    }
+
+    if (path === '/api/relay/pending' && method === 'GET') {
+      if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      const limit = Math.max(1, Math.min(25, Number(url.searchParams.get('limit') || 10)));
+      const nowIso = new Date().toISOString();
+
+      // Mark overdue commands expired first
+      await env.DB.prepare(
+        `UPDATE command_queue SET status = 'expired', updated_at = ?1
+         WHERE status = 'queued' AND expires_at < ?1`
+      )
+        .bind(nowIso)
+        .run();
+
+      const pending = await env.DB.prepare(
+        `SELECT id, device_id, command_text, payload_enc, nonce, status, expires_at, created_at
+         FROM command_queue
+         WHERE status = 'queued'
+         ORDER BY priority DESC, created_at ASC
+         LIMIT ?1`
+      )
+        .bind(limit)
+        .all();
+
+      const claimed: Array<Record<string, unknown>> = [];
+      for (const row of (pending.results ?? []) as Array<Record<string, unknown>>) {
+        const res = await env.DB.prepare(
+          `UPDATE command_queue
+           SET status = 'claimed', claimed_by = 'primary', claimed_at = ?1, updated_at = ?1
+           WHERE id = ?2 AND status = 'queued'`
+        )
+          .bind(nowIso, String(row.id))
+          .run();
+        if ((res.meta?.changes ?? 0) > 0) {
+          claimed.push({ ...row, status: 'claimed', claimed_at: nowIso });
+        }
+      }
+      console.log(JSON.stringify({ event: 'commands_claimed', count: claimed.length }));
+      return json({ commands: claimed });
+    }
+
+    const resMatch = path.match(/^\/api\/relay\/commands\/([^/]+)\/result$/);
+    if (resMatch && method === 'POST') {
+      if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      const id = decodeURIComponent(resMatch[1]);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const nowIso = new Date().toISOString();
+      const allowed = new Set(['completed', 'blocked', 'failed', 'expired', 'needs_desktop']);
+      const rawStatus = String(body.status || 'completed');
+      const status = allowed.has(rawStatus) ? rawStatus : 'completed';
+
+      await env.DB.prepare(
+        `UPDATE command_queue
+         SET status = ?1, result_summary = ?2, provider = ?3, decision_route = ?4, finished_at = ?5, updated_at = ?5
+         WHERE id = ?6`
+      )
+        .bind(
+          status,
+          String(body.result_summary || '').slice(0, 1500),
+          String(body.provider || '').slice(0, 64),
+          String(body.decision_route || '').slice(0, 64),
+          nowIso,
+          id
+        )
+        .run();
+      return json({ ok: true, id, status });
+    }
+
+    return json({ error: 'Not found' }, 404);
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    const cutoff = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    await env.DB.prepare(
+      `DELETE FROM command_queue WHERE status IN ('completed', 'blocked', 'failed', 'expired') AND updated_at < ?1`
+    )
+      .bind(cutoff)
+      .run();
+  },
+};

@@ -14,6 +14,9 @@ VAULT_SUBDIRS = [
     "documents/notes",
     "jobs/applications",
     "shares/drafts",
+    "browser_profiles",
+    "desktop_artifacts",
+    "meetings",
     "db/vectors",
     "logs",
 ]
@@ -40,6 +43,34 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "require_approval_for_external_actions": True,
     "share_default_platforms": ["linkedin", "github"],
     "job_search_default_limit": 20,
+    "strict_gemini_desktop": True,
+    "save_desktop_screenshots": False,
+    "artifact_retention_days": 7,
+    "remote_approval_enabled": True,
+}
+
+DEFAULT_MCP_REGISTRY: Dict[str, Any] = {
+    "version": 1,
+    "servers": [
+        {
+            "id": "cloudflare",
+            "name": "Cloudflare MCP (Optional Upstream)",
+            "command": "npx",
+            "args": ["-y", "@cloudflare/mcp-server-cloudflare"],
+            "enabled": False,
+            "risk_tier": "high",
+            "description": "Optional official Cloudflare Workers, DNS, D1, R2, and Pages MCP server.",
+        },
+        {
+            "id": "github",
+            "name": "GitHub MCP (Optional Upstream)",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-github"],
+            "enabled": False,
+            "risk_tier": "high",
+            "description": "Optional upstream GitHub MCP server for repository & PR workflows.",
+        },
+    ],
 }
 
 
@@ -56,6 +87,7 @@ class VaultManager:
             (self.root / sub).mkdir(parents=True, exist_ok=True)
 
         self._ensure_json("config.json", DEFAULT_CONFIG)
+        self._ensure_json("mcp_registry.json", DEFAULT_MCP_REGISTRY)
         self._ensure_json("profile/profile.json", DEFAULT_PROFILE)
         for list_file in [
             "profile/facts.json",
@@ -105,14 +137,24 @@ class VaultManager:
         return self.resolve_safe("db/vectors")
 
     @property
+    def browser_profiles_dir(self) -> Path:
+        return self.resolve_safe("browser_profiles")
+
+    @property
+    def desktop_artifacts_dir(self) -> Path:
+        return self.resolve_safe("desktop_artifacts")
+
+    @property
     def audit_log_path(self) -> Path:
         return self.resolve_safe("logs/audit.jsonl")
 
     def append_audit(self, event_type: str, detail: Dict[str, Any]) -> None:
+        from app.core.security import redact_dict
+
         record = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "event_type": event_type,
-            "detail": detail,
+            "detail": redact_dict(detail),
         }
         with self.audit_log_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
