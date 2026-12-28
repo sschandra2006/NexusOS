@@ -2,25 +2,93 @@
 
 **One intelligent, local-first personal AI manager for your career, accounts, job applications, and professional updates.**
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](apps/api/requirements.txt)
+[![Rust](https://img.shields.io/badge/Rust-3_Crates-000000.svg?logo=rust)](crates/)
+[![Frontend](https://img.shields.io/badge/Web-React_%2B_TypeScript-61DAFB.svg)](apps/web/package.json)
+
+---
+
 ## Core Design Principles
 
-1. **Everything Related to You in One Gitignored Folder (`personal/`):**  
-   All personal profile facts, resumes, certificates, encrypted OAuth tokens, API keys, local SQLite database, ChromaDB vector embeddings, tailored job resumes, share history, and audit logs live strictly inside [`personal/`](./personal.example/README.md), which is excluded by [`.gitignore`](./.gitignore).
+1. **Everything Personal in One Gitignored Vault (`personal/`):**  
+   All personal profile facts, resumes, certificates, encrypted OAuth tokens, API keys, local SQLite database, ChromaDB embeddings, tailored resumes, share history, and audit logs live strictly inside `personal/` (see [`personal.example/`](personal.example/README.md)), excluded via [`.gitignore`](.gitignore).
 2. **Job Search Engine + Role-Specific Resume Generation (You Stay in Control):**  
    Searches permitted public ATS boards (Greenhouse, Lever, Ashby) and web search providers to surface direct **Apply Links** ranked against your verified profile, then generates tailored ATS-clean resumes (`.pdf`, `.docx`, `.md`) and cover letters—without browser auto-apply bots or fabricated claims.
-3. **Personal Manager for Achievements & Cross-Platform Sharing (LinkedIn & GitHub Focus):**  
-   Turns verified projects, GitHub releases, and achievements into professional updates—helping polish GitHub READMEs/summaries and share across LinkedIn and other connected accounts from one unified **Approval Center**.
+3. **Personal Manager for Achievements & Cross-Platform Sharing:**  
+   Turns verified projects, GitHub releases, and achievements into professional updates—polishing GitHub READMEs/summaries and drafting LinkedIn/social updates inside one unified **Approval Center**.
 4. **Human-in-the-Loop Security:**  
-   Read & prepare automatically; require explicit user approval before any external action (publishing a post, editing a GitHub file, sending an email, or creating a calendar event).
+   Reads and prepares automatically; requires explicit user approval before any external action (publishing a post, editing a GitHub file, sending an email, or creating a calendar event).
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["Interfaces"]
+        WEB["Web UI (React + Vite)"]
+        DESK["Desktop Launcher (Alt+Space / Floating Mic)"]
+        MOB["Mobile Companion + Relay"]
+    end
+
+    subgraph Core["Backend & Policy Engine"]
+        API["FastAPI Orchestrator (apps/api)"]
+        APPROVAL["Human-in-the-Loop Approval Center"]
+        VAULT[("personal/ Vault\nSQLite + ChromaDB + Secrets")]
+    end
+
+    subgraph Rust["Rust Crates (crates/)"]
+        INFER["nexus-infer"]
+        POLICY["nexus-policy"]
+        NDESK["nexus-desktop"]
+    end
+
+    subgraph Models["Model Backends"]
+        LOCAL["Local Ollama / ONNX STT & MiniLM"]
+        CLOUD["Optional Cloud Fallback (Gemini / Groq / OpenAI)"]
+    end
+
+    WEB & DESK & MOB --> API
+    API --> POLICY
+    API --> INFER
+    API --> APPROVAL
+    API <--> VAULT
+    API --> LOCAL
+    API -.fallback.-> CLOUD
+```
+
+### Repository Structure
+
+```text
+NexusOS/
+├── apps/
+│   ├── api/            # FastAPI backend, agent loop, tools, and 27 pytest suites
+│   ├── web/            # React + TypeScript + Vite dashboard
+│   ├── desktop/        # Windows desktop app & floating mic launcher
+│   ├── mobile/         # Lightweight mobile PWA companion
+│   └── relay/          # Optional relay worker (wrangler.jsonc + SQL schema)
+├── crates/
+│   ├── nexus-desktop/  # Native desktop integration crate
+│   ├── nexus-infer/    # Rust inference acceleration crate
+│   └── nexus-policy/   # Rust policy / guardrail enforcement crate
+├── docs/               # Architecture diagrams & engineering plans
+├── personal.example/   # Safe template showing local vault structure
+└── scripts/            # Dev launcher & git privacy verification scripts
+```
+
+---
 
 ## Quick Start
 
 ### 1. Prerequisites
-- Python 3.11+
-- Node.js 20+ and npm
+- **Python 3.11+**
+- **Node.js 20+** and npm
+- *(Optional)* **Rust toolchain** (for building crates in `crates/`)
+- *(Optional)* **Ollama** (for fully local inference)
 
 ### 2. Configure Your Vault
-Your personal data stays in `F:\NexusOS\personal\`. Copy `.env.example` to `personal/secrets/.env.local` (or `.env`) and add your preferred LLM key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, or run local `OLLAMA_BASE_URL`).
+Your personal data stays strictly inside `personal/`. Copy [`.env.example`](.env.example) to `personal/secrets/.env.local` (or `.env`) and configure your preferred provider (`OLLAMA_BASE_URL`, `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENAI_API_KEY`).
 
 ### 3. Run Locally
 ```powershell
@@ -43,7 +111,23 @@ npm install
 npm run dev
 ```
 
-### 4. Verify Git Privacy Before Pushing
+### 4. Run Tests & Verify Git Privacy
 ```powershell
+# Backend test suite
+cd apps/api
+pytest
+
+# Always verify no personal data is staged before pushing
 .\scripts\verify_gitignore.ps1
 ```
+
+---
+
+## Security & Privacy
+
+- Never commit `personal/`, `.env`, OAuth tokens, or API keys.
+- Run `.\scripts\verify_gitignore.ps1` before every push to confirm vault isolation.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).
