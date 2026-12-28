@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 
 from app.connectors.registry import ConnectorRegistry
 from app.core.security import (
+    SENSITIVE_TEXT_KEYWORDS,
     classify_risk_tier,
     compute_expiry_iso,
     compute_payload_hash,
@@ -130,6 +131,12 @@ class ApprovalService:
 
         payload = json.loads(item.payload_json)
         if edited_payload is not None:
+            if not isinstance(edited_payload, dict):
+                raise ValueError("Edited payload must be a JSON object.")
+            serialized_edit = json.dumps(edited_payload, ensure_ascii=False).lower()
+            for kw in SENSITIVE_TEXT_KEYWORDS:
+                if kw in serialized_edit:
+                    raise ValueError(f"Edited payload blocked by safety policy (sensitive keyword: '{kw}').")
             new_hash = compute_payload_hash(edited_payload)
             if new_hash != item.payload_hash:
                 item.payload_json = json.dumps(edited_payload, ensure_ascii=False)

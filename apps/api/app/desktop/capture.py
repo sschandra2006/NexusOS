@@ -122,6 +122,45 @@ def capture_window_jpeg(
     return jpg, meta
 
 
+def is_hwnd_elevated(hwnd: int) -> bool:
+    """Check whether the process owning `hwnd` is running elevated (admin integrity)."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        pid = wintypes.DWORD(0)
+        ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        if not pid.value:
+            return False
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        TOKEN_QUERY = 0x0008
+        TokenElevation = 20
+
+        proc = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not proc:
+            return False
+        token = wintypes.HANDLE()
+        try:
+            if not ctypes.windll.advapi32.OpenProcessToken(proc, TOKEN_QUERY, ctypes.byref(token)):
+                return False
+            try:
+                elev = wintypes.DWORD(0)
+                ret_len = wintypes.DWORD(0)
+                if ctypes.windll.advapi32.GetTokenInformation(
+                    token, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)
+                ):
+                    return bool(elev.value)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(token)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(proc)
+    except Exception:
+        pass
+    return False
+
+
 def list_native_windows() -> List[Dict[str, Any]]:
     """List visible ordinary desktop windows on Windows (always includes NEXUS Practice Window)."""
     windows: List[Dict[str, Any]] = [
@@ -160,7 +199,7 @@ def list_native_windows() -> List[Dict[str, Any]]:
                     "title": title[:120],
                     "process": "win32",
                     "is_practice": False,
-                    "is_elevated": False,
+                    "is_elevated": is_hwnd_elevated(int(hwnd)),
                 }
             )
             return True
@@ -252,7 +291,7 @@ def capture_window_client_area(hwnd: str) -> Tuple[bytes, Dict[str, Any]]:
         "monitor_origin": [origin_x, origin_y],
         "crop_rect": {"left": 0, "top": 0, "width": width, "height": height},
         "frame_sha256": compute_bytes_sha256(raw),
-        "is_elevated": False,
+        "is_elevated": is_hwnd_elevated(handle),
         "is_focused": fg_hwnd == hwnd,
         "capture_method": "win32_printwindow_clientonly",
     }

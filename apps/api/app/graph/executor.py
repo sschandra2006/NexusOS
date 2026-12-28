@@ -34,6 +34,7 @@ class StepGraphExecutor:
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         self._stop_event = threading.Event()
         self._active_run: Optional[Dict[str, Any]] = None
+        self._active_proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._history: Deque[Dict[str, Any]] = deque(maxlen=max_history)
         self._load_history()
@@ -87,8 +88,15 @@ class StepGraphExecutor:
 
     def stop(self) -> Dict[str, Any]:
         self._stop_event.set()
-        if self._active_run:
-            self._active_run["status"] = "stopped"
+        with self._lock:
+            if self._active_run:
+                self._active_run["status"] = "stopped"
+            proc = self._active_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
         return {"stopped": True}
 
     def run_command(self, command: str, dry_run: bool = False, source: str = "desktop") -> Dict[str, Any]:
@@ -140,6 +148,24 @@ class StepGraphExecutor:
         py = sys.executable
         t0 = time.perf_counter()
 
+        stderr_chunks: List[str] = []
+        proc: Optional[subprocess.Popen] = None
+
+        def _drain_stderr(pipe) -> None:
+            try:
+                for chunk in iter(pipe.readline, ""):
+                    if not chunk:
+                        break
+                    if len(stderr_chunks) < 40:
+                        stderr_chunks.append(chunk)
+            except Exception:
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+
         try:
             proc = subprocess.Popen(
                 [py, "-c", worker_script, str(profile_dir)],
@@ -150,6 +176,10 @@ class StepGraphExecutor:
                 errors="replace",
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
+            with self._lock:
+                self._active_proc = proc
+            if proc.stderr is not None:
+                threading.Thread(target=_drain_stderr, args=(proc.stderr,), daemon=True, name="nexus-pw-stderr").start()
             result_line = ""
             assert proc.stdout is not None
             for raw_line in proc.stdout:
@@ -177,15 +207,14 @@ class StepGraphExecutor:
                     break
 
             if not result_line:
-                # Only wait/read stderr when worker exited without emitting a 'done' event
                 try:
                     proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
                     pass
                 if run["status"] == "running":
-                    stderr_txt = (proc.stderr.read() if proc.stderr else "").strip()
+                    stderr_txt = "".join(stderr_chunks).strip()
                     run["status"] = "failed"
-                    run["message"] = stderr_txt[:300] or "Browser step execution did not complete."
+                    run["message"] = stderr_txt[-320:] or "Browser step execution did not complete."
             else:
                 try:
                     proc.stdout.close()
@@ -200,11 +229,12 @@ class StepGraphExecutor:
             self._save_run(run)
             with self._lock:
                 self._active_run = None
+                self._active_proc = None
 
         return {"ok": run["status"] == "completed", **run}
 
 
-def _build_playwright_worker_script(steps: List[Dict[str, Any]]) -> str:
+def _build_playwright_worker_script(steps: List[Dict[str, Any]], cdp_port: int = 9222) -> str:
     steps_json = json.dumps(steps, ensure_ascii=False)
     return f"""
 import json, sys, time
@@ -212,23 +242,53 @@ from urllib.parse import urlparse
 
 STEPS = json.loads({steps_json!r})
 PROFILE_DIR = sys.argv[1]
+CDP_PORT = {int(cdp_port)}
 
 def emit(obj):
     print("NEXUS_STEP:" + json.dumps(obj, ensure_ascii=False), flush=True)
 
 def main():
+    from pathlib import Path
     from playwright.sync_api import sync_playwright
     p = sync_playwright().start()
-    launch_kwargs = dict(
-        user_data_dir=PROFILE_DIR,
-        headless=False,
-        no_viewport=True,
-        args=["--start-maximized", "--autoplay-policy=no-user-gesture-required"],
-    )
+    ctx = None
+    owns_browser = False
+    # 1. Reuse existing CDP session if BrowserEngine already launched Chrome on 127.0.0.1:CDP_PORT
     try:
-        ctx = p.chromium.launch_persistent_context(channel="chrome", **launch_kwargs)
+        browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{{CDP_PORT}}", timeout=1500)
+        ctx = browser.contexts[0] if browser.contexts else browser.new_context(no_viewport=True)
     except Exception:
-        ctx = p.chromium.launch_persistent_context(**launch_kwargs)
+        ctx = None
+    # 2. Otherwise launch unified persistent Chrome WITH --remote-debugging-port so BrowserEngine attaches later!
+    if ctx is None:
+        launch_kwargs = dict(
+            user_data_dir=PROFILE_DIR,
+            headless=False,
+            no_viewport=True,
+            chromium_sandbox=True,
+            args=[
+                "--start-maximized",
+                "--autoplay-policy=no-user-gesture-required",
+                f"--remote-debugging-port={{CDP_PORT}}",
+            ],
+        )
+        last_err = None
+        fallback_dir = str(Path(PROFILE_DIR).parent / f"nexus_chrome_session_{{int(time.time())}}")
+        for attempt in (
+            dict(channel="chrome", **launch_kwargs),
+            dict(**launch_kwargs),
+            dict(channel="chrome", **{{**launch_kwargs, "user_data_dir": fallback_dir}}),
+            dict(**{{**launch_kwargs, "user_data_dir": fallback_dir}}),
+        ):
+            try:
+                ctx = p.chromium.launch_persistent_context(**attempt)
+                owns_browser = True
+                break
+            except Exception as exc:
+                last_err = exc
+        if ctx is None:
+            emit({{"kind": "done", "status": "failed", "url": "", "title": "", "message": f"Browser launch failed: {{str(last_err)[:220]}}"}})
+            return
 
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
     last_title = ""
@@ -246,7 +306,13 @@ def main():
                 if parsed.scheme not in ("http", "https"):
                     raise RuntimeError("Blocked non-http URL.")
                 page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(1800)
+                if "youtube.com/results" in url:
+                    try:
+                        page.locator("ytd-video-renderer, ytd-channel-renderer").first.wait_for(state="visible", timeout=7000)
+                    except Exception:
+                        page.wait_for_timeout(500)
+                else:
+                    page.wait_for_timeout(250)
                 last_url = page.url
                 last_title = page.title()
                 emit({{"kind": "step", "idx": idx, "status": "passed", "detail": last_url[:100]}})
@@ -284,7 +350,10 @@ def main():
                         break
                 if not clicked:
                     raise RuntimeError(f"Could not find visible YouTube channel matching '{{q}}'.")
-                page.wait_for_timeout(2000)
+                try:
+                    page.wait_for_url("**/@**", timeout=6000)
+                except Exception:
+                    page.wait_for_timeout(400)
                 last_url = page.url
                 last_title = page.title()
                 emit({{"kind": "step", "idx": idx, "status": "passed", "detail": last_url[:100]}})
@@ -294,7 +363,6 @@ def main():
                 try:
                     tab = page.get_by_role("tab", name=tab_name).first
                     tab.click(timeout=6000)
-                    # Wait until /videos URL & visible rich grid actually load (avoids stale hidden nodes!)
                     try:
                         page.wait_for_url(f"**/{{tab_name.lower()}}**", timeout=5000)
                     except Exception:
@@ -302,19 +370,20 @@ def main():
                     try:
                         page.locator("ytd-rich-grid-media a#video-title-link").first.wait_for(state="visible", timeout=6000)
                     except Exception:
-                        page.wait_for_timeout(2000)
+                        page.wait_for_timeout(500)
                     emit({{"kind": "step", "idx": idx, "status": "passed", "detail": f"Opened {{tab_name}} tab ({{page.url[:60]}})"}})
                 except Exception:
-                    # Direct fallback to /videos URL if on a channel page
                     if "/@" in page.url and "/videos" not in page.url:
                         base_ch = page.url.rstrip("/").split("?")[0]
                         page.goto(f"{{base_ch}}/videos", wait_until="domcontentloaded", timeout=20000)
-                        page.wait_for_timeout(2000)
+                        try:
+                            page.locator("ytd-rich-grid-media a#video-title-link").first.wait_for(state="visible", timeout=6000)
+                        except Exception:
+                            page.wait_for_timeout(400)
                     emit({{"kind": "step", "idx": idx, "status": "passed", "detail": f"Loaded {{page.url[:60]}}"}})
 
             elif node == "click_video":
                 hint = str(step.get("hint") or "").strip().lower()
-                # Ensure channel grid or search results have visible videos ready
                 try:
                     page.locator("a#video-title-link, a#video-title").first.wait_for(state="visible", timeout=6000)
                 except Exception:
@@ -368,10 +437,13 @@ def main():
                         target.scroll_into_view_if_needed(timeout=4000)
                         target.click(timeout=6000)
                     except Exception:
-                        # Clean direct navigation fallback prevents Playwright interception timeouts
                         watch_url = href if href.startswith("http") else f"https://www.youtube.com{{href}}"
                         page.goto(watch_url, wait_until="domcontentloaded", timeout=20000)
-                    page.wait_for_timeout(2500)
+                    try:
+                        page.wait_for_url("**/watch**", timeout=6000)
+                        page.locator("video").first.wait_for(state="attached", timeout=5000)
+                    except Exception:
+                        page.wait_for_timeout(400)
                     last_url = page.url
                     last_title = vtitle or page.title()
                     clicked = True
@@ -384,15 +456,16 @@ def main():
                 cur_url = page.url
                 has_watch = "/watch" in cur_url
                 playing = False
-                try:
-                    playing = bool(page.evaluate("() => {{ const v = document.querySelector('video'); if (!v) return false; v.play?.().catch(()=>{{}}); return true; }}"))
-                except Exception:
-                    pass
-                if not has_watch and not playing:
-                    raise RuntimeError("Video player page did not open.")
+                if has_watch:
+                    try:
+                        playing = bool(page.evaluate("() => {{ const v = document.querySelector('video'); if (!v) return false; v.play?.().catch(()=>{{}}); return true; }}"))
+                    except Exception:
+                        pass
+                if not has_watch:
+                    raise RuntimeError(f"Video player page did not open (still at '{{cur_url}}').")
                 last_url = cur_url
                 last_title = page.title()
-                emit({{"kind": "step", "idx": idx, "status": "passed", "detail": "Playback verified on watch page"}})
+                emit({{"kind": "step", "idx": idx, "status": "passed", "detail": "Playback verified on watch page" if playing else "Opened watch page"}})
 
             elif node == "verify_url":
                 want = str(step.get("contains") or "").lower()

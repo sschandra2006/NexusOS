@@ -83,13 +83,43 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "qwen3:4b"
+    ollama_model: str = "qwen2.5:3b"
     ollama_vision_model: str = ""
-    ollama_num_ctx: int = 4096
+    ollama_num_ctx: int = 2048
     ollama_keep_alive: str = "2m"
 
-    # Dual-process decision layer (Laya System 1 + Attention context budget)
+    # Opt-in llama.cpp (`llama-server`, sm_86-tuned 4 GB VRAM backend; dormant unless NEXUS_LLM_PROVIDER=llamacpp)
+    llamacpp_bin: str = ""
+    llamacpp_model_path: str = ""
+    llamacpp_base_url: str = "http://127.0.0.1:8081"
+    llamacpp_num_ctx: int = 2048
+    llamacpp_gpu_layers: int = 99
+    llamacpp_flash_attn: bool = True
+    llamacpp_batch_size: int = 512
+    llamacpp_ubatch_size: int = 256
+    llamacpp_cache_k: str = "q4_0"
+    llamacpp_cache_v: str = "q8_0"
+    llamacpp_slot_save_dir: str = ""
+    llamacpp_idle_stop_sec: int = 600
+
+    # Optional headless Groq Free Tier (stays dormant unless GROQ_API_KEY is set; auto-falls back to local on 429/offline)
+    groq_api_key: str = ""
+    groq_stt_model: str = "whisper-large-v3-turbo"
+    groq_llm_model: str = "qwen/qwen3.8-27b"
+    groq_fallback_llm_model: str = "openai/gpt-oss-20b"
+
+    # General-purpose local agent & voice settings (English-only, 0 MB STT/Stage-1 VRAM)
+    nexus_agent_loop_enabled: bool = True
+    nexus_whisper_model: str = "base"
+    nexus_stt_engine: str = "auto"  # auto | parakeet | moonshine | whisper
+    nexus_stt_model_dir: str = ""
+    nexus_voice_log: bool = False
+    nexus_cdp_port: int = 9222
+
+    # Dual-process decision layer (Laya System 1 + optional MiniLM ONNX Stage-1 + Attention context budget)
     nexus_enable_laya: bool = False
+    nexus_enable_minilm_router: bool = False
+    nexus_minilm_onnx_path: str = ""
     nexus_decision_context_budget: int = 1200
 
     tavily_api_key: str = ""

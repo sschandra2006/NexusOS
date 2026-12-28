@@ -5,9 +5,9 @@ NEXUS Dual-Process Agent Harness (System 1 -> Attention -> Policy Gate -> System
 
 Coordinates:
 1. Laya System 1 Engine (CPU, 0 MB VRAM) — fast routing, risk grading, calibrated abstention.
-2. Attention Context Router — prunes vault/history spans to fit inside qwen3:4b's 4k VRAM budget.
+2. Attention Context Router — prunes vault/history spans to fit inside qwen2.5:3b's 2K–4K VRAM budget.
 3. Policy Gate & Safe Action Router — blocks critical actions, runs allowlisted opens/launches in <50 ms.
-4. System 2 (`qwen3:4b`, `think: false`) — invoked ONLY when reasoning/drafting is needed
+4. System 2 (`qwen2.5:3b` default, non-thinking) — invoked ONLY when reasoning/drafting is needed
    or when System 1 abstains/reports low confidence.
 """
 
@@ -18,6 +18,7 @@ from typing import Any, Deque, Dict, List, Optional, Sequence
 
 from app.decision.attention import AttentionBudgetResult, prune_context_for_system2
 from app.decision.laya_engine import LayaDecisionEngine, System1Decision
+from app.decision.minilm_router import MiniLMIntentRouter
 
 
 @dataclass
@@ -36,11 +37,13 @@ class DecisionHarness:
     def __init__(
         self,
         system1: Optional[LayaDecisionEngine] = None,
-        system2_model: str = "qwen3:4b",
+        system2_model: str = "qwen2.5:3b",
         context_token_budget: int = 1200,
         max_traces: int = 30,
+        minilm_router: Optional[MiniLMIntentRouter] = None,
     ) -> None:
         self.system1 = system1 or LayaDecisionEngine()
+        self.minilm_router = minilm_router
         self.system2_model = system2_model
         self.context_token_budget = context_token_budget
         self._traces: Deque[Dict[str, Any]] = deque(maxlen=max_traces)
@@ -64,6 +67,20 @@ class DecisionHarness:
         )
         ctx_text = attn.to_context_text()
         decision = self.system1.decide(command=command, context_text=ctx_text)
+        minilm_hit: Optional[Dict[str, Any]] = None
+        if (
+            self.minilm_router is not None
+            and decision.abstained
+            and decision.risk_tier != "critical"
+            and decision.route != "unsafe_block"
+        ):
+            minilm_hit = self.minilm_router.classify(command)
+            if minilm_hit is not None and minilm_hit["route"] != "ask_user":
+                decision.route = str(minilm_hit["route"])
+                decision.confidence = float(minilm_hit["score"])
+                decision.abstained = False
+                decision.engine = "minilm_onnx_int8"
+                decision.reason = f"Resolved by CPU MiniLM ONNX (score={minilm_hit['score']}, margin={minilm_hit['margin']})"
 
         # Dual-process escalation rules:
         # - Critical safety blocks NEVER execute and NEVER call System 2.
@@ -97,6 +114,7 @@ class DecisionHarness:
             "risk_tier": decision.risk_tier,
             "abstained": decision.abstained,
             "escalated_to_system2": escalate,
+            "minilm_used": minilm_hit is not None,
             "attention": attn.summary(),
             "latency_ms": round(total_ms, 2),
         }

@@ -51,14 +51,26 @@ class NexusScheduler:
             whisper_idle = float(getattr(self.container.settings, "nexus_whisper_idle_unload_sec", 300))
             if unload_whisper(only_if_idle_sec=whisper_idle):
                 logger.info("Unloaded idle faster-whisper CPU model.")
+            from app.voice.stt_onnx import unload_onnx_stt
+
+            if unload_onnx_stt(only_if_idle_sec=whisper_idle):
+                logger.info("Unloaded idle ONNX STT CPU model.")
         except Exception as exc:
-            logger.warning("Whisper idle unload failed: %s", exc)
+            logger.warning("Whisper/ONNX STT idle unload failed: %s", exc)
         try:
             ollama_idle = float(getattr(self.container.settings, "nexus_ollama_idle_stop_sec", 600))
             if self.container.llm.stop_managed_ollama(only_if_idle_sec=ollama_idle):
                 logger.info("Stopped idle lazy-managed ollama serve process.")
         except Exception as exc:
             logger.warning("Ollama idle stop failed: %s", exc)
+        try:
+            llama_idle = float(getattr(self.container.settings, "llamacpp_idle_stop_sec", 600))
+            if hasattr(self.container.llm, "stop_managed_llamacpp") and self.container.llm.stop_managed_llamacpp(
+                only_if_idle_sec=llama_idle
+            ):
+                logger.info("Stopped idle lazy-managed llama-server process.")
+        except Exception as exc:
+            logger.warning("llama-server idle stop failed: %s", exc)
 
     def _run_relay_poll(self) -> None:
         try:

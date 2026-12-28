@@ -146,6 +146,7 @@ export const HistoryPage: React.FC<Props> = ({ onReplay }) => {
                       <span>· {row.source}</span>
                       {row.provider && <span>· {row.provider}</span>}
                       <span>· {row.status}</span>
+                      {row.role === 'assistant' && row.latency_ms > 0 && <span>· {Math.round(row.latency_ms)} ms</span>}
                       {row.created_at && <span>· {String(row.created_at).slice(0, 19).replace('T', ' ')}</span>}
                     </div>
                     <div className="text-zinc-100 whitespace-pre-wrap break-words">{row.content}</div>

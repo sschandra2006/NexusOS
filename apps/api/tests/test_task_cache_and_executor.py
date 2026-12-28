@@ -78,7 +78,7 @@ def test_memory_cache_api_routes(tmp_path: Path):
             nexus_data_dir=str(tmp_path / "personal"),
             nexus_use_keyring=False,
             nexus_scheduler_enabled=False,
-            ollama_model="qwen3:4b",
+            ollama_model="qwen2.5:3b",
         )
     )
 

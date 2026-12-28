@@ -83,7 +83,7 @@ export const NexusOrb: React.FC<Props> = ({ state, size = 180, amplitude = 0 }) 
       uColor: { value: targetColor.clone() },
     };
 
-    const geo = new THREE.IcosahedronGeometry(0.92, 5);
+    const geo = new THREE.IcosahedronGeometry(0.92, 3);
     const mat = new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -108,6 +108,10 @@ export const NexusOrb: React.FC<Props> = ({ state, size = 180, amplitude = 0 }) 
     let last = performance.now();
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
+      if (document.hidden) {
+        last = now;
+        return;
+      }
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
 

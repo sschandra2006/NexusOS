@@ -5,7 +5,7 @@ Thin Command-Only API for NEXUS Mobile (App 2).
 
 NEXUS Mobile runs ZERO AI models and stores ZERO secrets on the phone.
 Every command executes locally on NEXUS Desktop through:
-Attention Context Pruner -> Laya System 1 -> Policy Gate -> System 2 (qwen3:4b).
+Attention Context Pruner -> Laya System 1 -> Policy Gate -> System 2 (qwen2.5:3b).
 """
 
 import socket
@@ -162,102 +162,32 @@ def mobile_command(
     session.commit()
     session.refresh(row)
 
-    profile = container.vault.read_json("profile/profile.json", {})
-    context_spans = [
-        {
-            "label": "profile",
-            "text": f"Owner: {profile.get('full_name') or 'Owner'}.",
-            "priority": 0.4,
-        }
-    ]
-    action = parse_safe_local_action(cmd)
-    multistep_browser = is_multistep_browser_command(cmd)
-    harness_res = container.decision.route_command(
-        command=cmd,
-        context_spans=context_spans,
-        has_deterministic_action=(action is not None and action.get("kind") != "blocked") or multistep_browser,
-        source="mobile",
-    )
-
-    if harness_res.final_route == "unsafe_block" or (action and action.get("kind") == "blocked"):
-        reply = f"Blocked by Desktop safety policy: {(action or {}).get('reason') or harness_res.decision.reason}"
-        provider = "policy_gate"
-        status = "blocked"
-    elif multistep_browser:
-        graph_res = container.graph.run_command(cmd, dry_run=False, source="mobile")
-        if graph_res.get("status") != "unmatched":
-            container.skills.record_outcome(
-                skill_id=str(graph_res.get("skill_id") or "youtube_play"),
-                command=cmd,
-                ok=bool(graph_res.get("ok")),
-                failure_reason="" if graph_res.get("ok") else str(graph_res.get("message", "")),
-                route="step_graph",
-            )
-            reply = graph_res.get("message") or "Browser workflow finished."
-            provider = "step_graph_playwright"
-            status = "completed" if graph_res.get("ok") else graph_res.get("status", "failed")
-        else:
-            llm_res = container.llm.generate(
-                prompt=cmd,
-                system_prompt="You are NEXUS Desktop replying concisely (1–3 sentences) to the user's phone remote.",
-                fallback_text=f"Desktop online, but Ollama ({container.settings.ollama_model}) did not respond.",
-            )
-            reply = llm_res["text"]
-            provider = llm_res["provider"]
-            status = "completed"
-    elif action is None and harness_res.final_route == "local_action" and harness_res.escalated_to_system2:
-        action = classify_action_with_ollama(container.llm, cmd)
-        if action is not None:
-            out = execute_safe_local_action(action)
-            reply = out.get("message", "Done.")
-            provider = "local_action" if out.get("executed") else "policy_gate"
-            status = "completed" if out.get("executed") else "blocked"
-        else:
-            llm_res = container.llm.generate(
-                prompt=cmd,
-                system_prompt="You are NEXUS Desktop replying concisely (1–3 sentences) to the user's phone remote.",
-                fallback_text=f"Desktop online, but Ollama ({container.settings.ollama_model}) did not respond.",
-            )
-            reply = llm_res["text"]
-            provider = llm_res["provider"]
-            status = "completed"
-    elif action is not None:
-        out = execute_safe_local_action(action)
-        reply = out.get("message", "Done.")
-        provider = "local_action" if out.get("executed") else "policy_gate"
-        status = "completed" if out.get("executed") else "blocked"
-    elif harness_res.final_route == "desktop_control":
-        reply = "Desktop UI action received. Confirm directly on your PC screen via the Rust policy gate."
-        provider = "desktop_router"
-        status = "requires_desktop"
-    else:
-        llm_res = container.llm.generate(
-            prompt=cmd,
-            system_prompt="You are NEXUS Desktop replying concisely (1–3 sentences) to the user's phone remote.",
-            fallback_text=f"Desktop online, but Ollama ({container.settings.ollama_model}) did not respond.",
-        )
-        reply = llm_res["text"]
-        provider = llm_res["provider"]
-        status = "completed"
+    res = container.orchestrator.handle(cmd, source="mobile", allow_gui_actions=True)
+    reply = str(res.get("reply") or "")
+    provider = str(res.get("provider") or "")
+    status = str(res.get("status") or "completed")
+    route = str(res.get("route") or "")
+    latency_ms = float(res.get("latency_ms") or 0.0)
+    trace = res.get("decision_trace") or {}
 
     row.status = status
     row.result_summary = reply[:1500]
     row.finished_at = utc_now_iso()
     session.add(row)
-    session.add(ChatMessage(session_id="mobile_lan", source="mobile_lan", role="user", content=cmd[:2000], decision_route=harness_res.final_route, status=status, remote_command_id=row.id))
-    if (reply or "").strip():
-        session.add(ChatMessage(session_id="mobile_lan", source="mobile_lan", role="assistant", content=reply.strip()[:2000], provider=provider, status=status, decision_route=harness_res.final_route, remote_command_id=row.id))
+    session.add(ChatMessage(session_id="mobile_lan", source="mobile_lan", role="user", content=cmd[:2000], decision_route=route, status=status, remote_command_id=row.id))
+    if reply.strip():
+        session.add(ChatMessage(session_id="mobile_lan", source="mobile_lan", role="assistant", content=reply.strip()[:2000], provider=provider, status=status, decision_route=route, latency_ms=latency_ms, remote_command_id=row.id))
     session.commit()
     container.vault.append_audit(
         "mobile_command_processed",
-        {"id": row.id, "provider": provider, "status": status, "system1_route": harness_res.decision.route},
+        {"id": row.id, "provider": provider, "status": status, "system1_route": trace.get("system1_route", route)},
     )
     return {
         "id": row.id,
         "status": status,
         "reply": reply,
         "provider": provider,
-        "decision_trace": harness_res.trace,
+        "decision_trace": trace,
     }
 
 

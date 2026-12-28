@@ -45,7 +45,7 @@ def test_step_graph_youtube_museasia_and_aeroplane(tmp_path: Path):
             nexus_data_dir=str(tmp_path / "personal"),
             nexus_use_keyring=False,
             nexus_scheduler_enabled=False,
-            ollama_model="qwen3:4b",
+            ollama_model="qwen2.5:3b",
         )
     )
     ex = StepGraphExecutor(c.vault, llm=c.llm)
@@ -64,14 +64,14 @@ def test_voice_and_graph_api_routes(tmp_path: Path):
             nexus_data_dir=str(tmp_path / "personal"),
             nexus_use_keyring=False,
             nexus_scheduler_enabled=False,
-            ollama_model="qwen3:4b",
+            ollama_model="qwen2.5:3b",
         )
     )
     vm = LocalVoiceManager(c.vault.root)
-    vm.ref_wav.write_bytes(b"RIFFtest")
     st_vm = vm.status()
     assert st_vm["faster_whisper_installed"] is True
-    assert st_vm["ref_voice_exists"] is True
+    assert "ref_voice_exists" not in st_vm
+    assert "f5_tts_cached" not in st_vm
 
     def _override_session():
         yield from c.db_session()
@@ -123,6 +123,6 @@ def test_stt_decoder_avoids_pyav_metadata_errors(tmp_path: Path):
 
     res = transcribe_wispr_local(wav_path.read_bytes(), suffix=".wav")
     assert "metadata_errors" not in str(res.get("note", ""))
-    assert res.get("decoder") == "ffmpeg_pcm_float32"
+    assert res.get("decoder") in {"ffmpeg_pcm_float32", "wav_pcm_float32"}
     # A pure 440 Hz sine wave contains no speech — must NOT hallucinate prompt text.
     assert res.get("text", "") == ""

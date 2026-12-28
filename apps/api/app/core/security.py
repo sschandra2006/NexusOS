@@ -14,6 +14,7 @@ _SECRET_PATTERNS = [
     re.compile(r"(github_pat_[A-Za-z0-9_]{12,})"),
     re.compile(r"(gho_[A-Za-z0-9]{12,})"),
     re.compile(r"(sk-[A-Za-z0-9\-_]{16,})"),
+    re.compile(r"(gsk_[A-Za-z0-9\-_]{12,})"),  # Groq API keys
     re.compile(r"(AIza[A-Za-z0-9\-_]{16,})"),
     re.compile(r"(ya29\.[A-Za-z0-9\-_]{16,})"),
     re.compile(r"(EAA[A-Za-z0-9]{20,})"),  # Meta/Instagram Graph API tokens

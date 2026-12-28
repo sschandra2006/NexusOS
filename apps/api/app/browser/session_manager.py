@@ -65,16 +65,18 @@ class BrowserSessionManager:
 
         # Launch a detached visible Chromium window bound to this account's isolated profile
         script = (
+            "import sys\n"
             "from playwright.sync_api import sync_playwright\n"
-            f"with sync_playwright() as p:\n"
-            f"    ctx = p.chromium.launch_persistent_context(r'{profile_dir}', headless=False)\n"
-            f"    page = ctx.pages[0] if ctx.pages else ctx.new_page()\n"
-            f"    page.goto({site_url!r})\n"
+            "profile_dir, site_url = sys.argv[1], sys.argv[2]\n"
+            "with sync_playwright() as p:\n"
+            "    ctx = p.chromium.launch_persistent_context(profile_dir, headless=False)\n"
+            "    page = ctx.pages[0] if ctx.pages else ctx.new_page()\n"
+            "    page.goto(site_url)\n"
             "    input('Sign in manually (including 2FA/CAPTCHA), then press Enter here to save & close...')\n"
             "    ctx.close()\n"
         )
         subprocess.Popen(
-            [sys.executable, "-c", script],
+            [sys.executable, "-c", script, str(profile_dir), str(site_url)],
             creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0,
         )
         self.vault.append_audit("browser_login_window_opened", {"account_id": account_id, "site_url": site_url})

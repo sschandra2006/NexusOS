@@ -2,7 +2,7 @@
 NEXUS Dual-Process Decision Layer:
 - Attention context router & parallel option layout (VRAM-safe 4k budget)
 - Laya System 1 engine (real `laya` library when installed, calibrated local fallback otherwise)
-- System 1 -> Attention -> Policy Gate -> System 2 (qwen3:4b) Agent Harness
+- System 1 -> Attention -> Policy Gate -> System 2 (qwen2.5:3b) Agent Harness
 """
 
 from app.decision.attention import (

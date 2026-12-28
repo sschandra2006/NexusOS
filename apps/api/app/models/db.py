@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlmodel import Field, Session, SQLModel, create_engine
 
 
@@ -270,8 +270,19 @@ def create_db_engine(db_path: Path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(
         f"sqlite:///{db_path}",
-        connect_args={"check_same_thread": False},
+        connect_args={"check_same_thread": False, "timeout": 10},
     )
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_conn, _conn_record):
+        cur = dbapi_conn.cursor()
+        try:
+            cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA busy_timeout=5000;")
+            cur.execute("PRAGMA synchronous=NORMAL;")
+        finally:
+            cur.close()
+
     SQLModel.metadata.create_all(engine)
     _migrate_sqlite_columns(engine)
     return engine

@@ -307,6 +307,9 @@ def _start_ollama(job: Optional[_WindowsJobObject], wait_ready: bool = True) -> 
     env.setdefault("OLLAMA_MAX_LOADED_MODELS", "1")
     env.setdefault("OLLAMA_KEEP_ALIVE", "2m")
     env.setdefault("OLLAMA_NUM_PARALLEL", "1")
+    env.setdefault("OLLAMA_FLASH_ATTENTION", "1")
+    env.setdefault("OLLAMA_KV_CACHE_TYPE", "q8_0")
+    env.setdefault("OLLAMA_NO_CLOUD", "1")
     creation = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     _log("starting ollama serve")
     log_fh = _open_log(OLLAMA_LOG_FILE)
@@ -399,20 +402,27 @@ def _start_floating_mic(job: _WindowsJobObject) -> Optional[subprocess.Popen]:
     return proc
 
 
-def _open_app_window(url: str = APP_URL) -> None:
-    candidates = [
-        shutil.which("msedge"),
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        shutil.which("chrome"),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    ]
-    for exe in candidates:
-        if exe and Path(exe).exists():
-            subprocess.Popen([exe, f"--app={url}", "--window-size=1220,820"])
-            return
-    import webbrowser
-    webbrowser.open(url)
+def _open_app_window(url: str = APP_URL, job: Optional[_WindowsJobObject] = None) -> None:
+    """Open or focus the native NEXUS desktop app window (WebView2, never a browser)."""
+    win_script = REPO_ROOT / "apps" / "desktop" / "nexus_window.pyw"
+    if win_script.exists():
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+            except Exception:
+                pass
+        pyw = API_DIR / ".venv" / "Scripts" / "pythonw.exe"
+        exe = str(pyw if pyw.exists() else sys.executable)
+        proc = subprocess.Popen(
+            [exe, str(win_script), url],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if job is not None:
+            job.attach(proc)
+        return
+    _log(f"native_window_script_missing: {win_script}")
 
 
 def _panic_revoke() -> None:
@@ -457,6 +467,14 @@ def _hotkey_listener(stop_event: threading.Event, on_summon) -> None:
         _log("hotkey_unregistered: Alt+Space")
 
 
+def _is_port_listening(port: int, host: str = "127.0.0.1", timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def _handle_already_running() -> None:
     """When shortcut is re-opened while NEXUS is running, ensure the server is alive."""
     if _http_ok(f"{APP_URL}/api/health"):
@@ -464,8 +482,14 @@ def _handle_already_running() -> None:
         return
     _log("already_running_but_backend_unhealthy: signaling master launcher")
     signaled = _signal_ensure_event()
-    wait_sec = 8.0 if signaled else 1.5
+    wait_sec = 18.0 if signaled else 2.5
     if _wait_http_ok(f"{APP_URL}/api/health", timeout_sec=wait_sec):
+        _open_app_window(APP_URL)
+        return
+    # Avoid racing another uvicorn process if the port is already bound & initializing.
+    if _is_port_listening(APP_PORT):
+        _log("port_already_listening_waiting_for_health")
+        _wait_http_ok(f"{APP_URL}/api/health", timeout_sec=10.0)
         _open_app_window(APP_URL)
         return
     # Fallback: an older launcher instance may hold the mutex without the ensure-event listener.
@@ -499,16 +523,35 @@ def main() -> None:
             if stop_event.is_set():
                 return None
             cur = procs["backend"]
-            if cur is not None and cur.poll() is None and _http_ok(f"{APP_URL}/api/health", timeout=0.8):
-                return cur
             if cur is not None and cur.poll() is None:
-                # Already starting up — just wait if requested
-                if wait_ready:
-                    _wait_http_ok(f"{APP_URL}/api/health", timeout_sec=20.0, proc=cur)
-                return cur
+                if _http_ok(f"{APP_URL}/api/health", timeout=2.0):
+                    return cur
+                # Give a newly starting process a moment; terminate if genuinely wedged.
+                if wait_ready and _wait_http_ok(f"{APP_URL}/api/health", timeout_sec=10.0, proc=cur):
+                    return cur
+                if cur.poll() is None:
+                    _log(f"backend_wedged_terminating pid={cur.pid}")
+                    try:
+                        cur.terminate()
+                        cur.wait(timeout=3.0)
+                    except Exception:
+                        try:
+                            cur.kill()
+                        except Exception:
+                            pass
             proc = _start_backend(job, wait_ready=wait_ready)
             procs["backend"] = proc
             return proc
+
+    def _ensure_floating_mic() -> None:
+        if stop_event.is_set():
+            return
+        with proc_lock:
+            if stop_event.is_set():
+                return
+            cur = procs.get("mic")
+            if cur is None or cur.poll() is not None:
+                procs["mic"] = _start_floating_mic(job)
 
     hotkey_only = any(arg in {"--background", "--hotkey", "--tray"} for arg in sys.argv[1:])
     summon_lock = threading.Lock()
@@ -517,14 +560,16 @@ def main() -> None:
         if not summon_lock.acquire(blocking=False):
             return
         try:
+            _ensure_floating_mic()
             _ensure_backend(wait_ready=True)
-            _open_app_window(f"{APP_URL}/?summon=1")
+            _open_app_window(f"{APP_URL}/?summon=1", job=job)
         except Exception as exc:
             _log(f"summon_error: {exc}")
         finally:
             summon_lock.release()
 
     def _watchdog() -> None:
+        consecutive_failures = 0
         while not stop_event.is_set():
             triggered = False
             if sys.platform == "win32" and ensure_event and _k32 is not None:
@@ -543,9 +588,14 @@ def main() -> None:
                 if not started:
                     continue
             try:
-                if not _http_ok(f"{APP_URL}/api/health", timeout=1.0):
-                    _log("watchdog_restarting_backend")
-                    _ensure_backend(wait_ready=True)
+                if _http_ok(f"{APP_URL}/api/health", timeout=4.0):
+                    consecutive_failures = 0
+                else:
+                    consecutive_failures += 1
+                    if triggered or consecutive_failures >= 3:
+                        _log(f"watchdog_restarting_backend (failures={consecutive_failures})")
+                        consecutive_failures = 0
+                        _ensure_backend(wait_ready=True)
             except Exception as exc:
                 _log(f"watchdog_error: {exc}")
 
@@ -553,12 +603,12 @@ def main() -> None:
     # FastAPI launches Ollama lazily on demand only when a System 2 command actually runs.
     if hotkey_only:
         _log("starting_hotkey_daemon_alt_space")
+        _ensure_floating_mic()
     else:
         _log("starting_lightweight_shell_0mb_vram")
         _ensure_backend(wait_ready=True)
-        with proc_lock:
-            procs["mic"] = _start_floating_mic(job)
-        _open_app_window(f"{APP_URL}/?view=dashboard")
+        _ensure_floating_mic()
+        _open_app_window(f"{APP_URL}/?view=dashboard", job=job)
 
     hk_thread = threading.Thread(target=_hotkey_listener, args=(stop_event, _summon_nexus), daemon=True)
     hk_thread.start()
@@ -601,18 +651,17 @@ def main() -> None:
         import pystray
 
         def on_open(_icon, _item):
+            _ensure_floating_mic()
             _ensure_backend(wait_ready=True)
-            _open_app_window(f"{APP_URL}/?view=dashboard")
+            _open_app_window(f"{APP_URL}/?view=dashboard", job=job)
 
         def on_pill(_icon, _item):
+            _ensure_floating_mic()
             _ensure_backend(wait_ready=True)
-            _open_app_window(f"{APP_URL}/?summon=1")
+            _open_app_window(f"{APP_URL}/?summon=1", job=job)
 
         def on_mic_overlay(_icon, _item):
-            with proc_lock:
-                cur = procs.get("mic")
-                if cur is None or cur.poll() is not None:
-                    procs["mic"] = _start_floating_mic(job)
+            _ensure_floating_mic()
 
         def on_mobile(_icon, _item):
             _ensure_backend(wait_ready=True)

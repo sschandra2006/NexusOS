@@ -26,8 +26,14 @@ def detect_local_models(settings: Settings) -> Dict[str, Any]:
         pass
 
     hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
-    whisper_cached = (hf_hub / "models--Systran--faster-whisper-base").exists()
+    whisper_small_en = (hf_hub / "models--Systran--faster-whisper-small.en").exists()
+    whisper_base_en = (hf_hub / "models--Systran--faster-whisper-base.en").exists()
+    whisper_base = (hf_hub / "models--Systran--faster-whisper-base").exists()
+    whisper_cached = whisper_small_en or whisper_base_en or whisper_base
     embeddings_cached = (hf_hub / "models--sentence-transformers--all-MiniLM-L6-v2").exists()
+    from app.voice.stt_onnx import detect_onnx_stt_models
+
+    onnx_stt = detect_onnx_stt_models()
 
     faster_whisper_installed = False
     try:
@@ -45,6 +51,8 @@ def detect_local_models(settings: Settings) -> Dict[str, Any]:
         "has_vision_model": bool(settings.ollama_vision_model.strip())
         and any(settings.ollama_vision_model.split(":")[0] in m for m in ollama_models),
         "whisper_cached": whisper_cached,
+        "whisper_english_only_cached": whisper_small_en or whisper_base_en,
+        "onnx_stt": onnx_stt,
         "faster_whisper_installed": faster_whisper_installed,
         "embeddings_cached": embeddings_cached,
     }

@@ -16,7 +16,7 @@ def _make_container(tmp_path: Path) -> AppContainer:
             nexus_scheduler_enabled=False,
             nexus_remote_token="",
             gemini_api_key="",
-            ollama_model="qwen3:8b",
+            ollama_model="qwen2.5:3b",
             ollama_vision_model="moondream",
         )
     )
@@ -35,7 +35,7 @@ def test_settings_models_and_gemini_key_never_leaked(tmp_path: Path):
         m = client.get("/api/settings/models")
         assert m.status_code == 200
         body = m.json()
-        assert body["local"]["active_text_model"] == "qwen3:8b"
+        assert body["local"]["active_text_model"] == "qwen2.5:3b"
         assert body["local"]["active_vision_model"] == "moondream"
         assert body["gemini_configured"] is False
 

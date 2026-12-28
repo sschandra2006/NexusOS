@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -111,6 +113,137 @@ def locate_rust_policy_binary(configured: str = "") -> Optional[Path]:
     return None
 
 
+def locate_rust_desktop_binary() -> Optional[Path]:
+    found = shutil.which("nexus-desktop")
+    if found:
+        return Path(found)
+    candidate = Path(__file__).resolve().parents[4] / "crates" / "nexus-desktop" / "target" / "release" / "nexus-desktop.exe"
+    if candidate.exists():
+        return candidate
+    return None
+
+
+class RustDesktopClient:
+    """
+    Thread-safe persistent JSON-L client for `crates/nexus-desktop` (Rust).
+    Provides sub-millisecond `nexus-policy` verification across all 11 actions,
+    atomic `ExecutionEpoch` revocation on Stop/takeover, and `xxh3_64` frame hashing
+    without spawning a subprocess per action.
+    """
+
+    def __init__(self, binary: Optional[Path] = None) -> None:
+        self.binary = binary if binary is not None else locate_rust_desktop_binary()
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._epoch: int = 1
+
+    @property
+    def available(self) -> bool:
+        return self.binary is not None and self.binary.exists()
+
+    @property
+    def epoch(self) -> int:
+        return self._epoch
+
+    def _ensure_proc(self) -> Optional[subprocess.Popen]:
+        if not self.available or self.binary is None:
+            return None
+        if self._proc is None or self._proc.poll() is not None:
+            creation = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            try:
+                self._proc = subprocess.Popen(
+                    [str(self.binary)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    bufsize=1,
+                    creationflags=creation,
+                )
+            except Exception:
+                self._proc = None
+        return self._proc
+
+    def _call(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            for _attempt in range(2):
+                proc = self._ensure_proc()
+                if proc is None or proc.stdin is None or proc.stdout is None:
+                    return None
+                try:
+                    proc.stdin.write(json.dumps(payload) + "\n")
+                    proc.stdin.flush()
+                    line = proc.stdout.readline()
+                    if not line:
+                        self._kill_locked()
+                        continue
+                    data = json.loads(line.strip())
+                    if isinstance(data, dict) and isinstance(data.get("epoch"), int):
+                        self._epoch = int(data["epoch"])
+                    return data if isinstance(data, dict) else None
+                except Exception:
+                    self._kill_locked()
+            return None
+
+    def _kill_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_locked()
+
+    def revoke_epoch(self) -> Optional[int]:
+        res = self._call({"op": "revoke_epoch"})
+        return int(res["epoch"]) if (res and isinstance(res.get("epoch"), int)) else None
+
+    def hash_bytes(self, data: bytes) -> Optional[str]:
+        res = self._call({"op": "hash_bytes", "data": list(data)})
+        return str(res["frame_hash"]) if (res and res.get("frame_hash")) else None
+
+    def verify_action(
+        self,
+        raw_action: Dict[str, Any],
+        *,
+        target_is_elevated: bool = False,
+        window_focused: bool = True,
+        epoch: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        payload: Dict[str, Any] = {
+            "op": "verify_action",
+            "action": raw_action,
+            "target_is_elevated": target_is_elevated,
+            "window_focused": window_focused,
+        }
+        if epoch is not None:
+            payload["epoch"] = int(epoch)
+        res = self._call(payload)
+        if not res or not isinstance(res.get("verdict"), dict):
+            return None
+        verdict = dict(res["verdict"])
+        verdict["engine"] = "rust_nexus_desktop"
+        verdict["epoch"] = res.get("epoch", self._epoch)
+        return verdict
+
+
+_DEFAULT_RUST_CLIENT: Optional[RustDesktopClient] = None
+_CLIENT_LOCK = threading.Lock()
+
+
+def get_rust_desktop_client() -> RustDesktopClient:
+    global _DEFAULT_RUST_CLIENT
+    with _CLIENT_LOCK:
+        if _DEFAULT_RUST_CLIENT is None:
+            _DEFAULT_RUST_CLIENT = RustDesktopClient()
+        return _DEFAULT_RUST_CLIENT
+
+
 def _normalize_hotkey(keys: List[str]) -> str:
     return "+".join(k.strip().lower() for k in keys if k.strip())
 
@@ -126,6 +259,8 @@ def verify_desktop_action(
     target_is_elevated: bool = False,
     window_focused: bool = True,
     rust_binary: Optional[Path] = None,
+    rust_client: Optional[RustDesktopClient] = None,
+    epoch: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Validate an AI-proposed action against strict Rattle-inspired requires/ensures contracts."""
     if not isinstance(raw_action, dict):
@@ -138,8 +273,38 @@ def verify_desktop_action(
             "engine": "python_contract",
         }
 
-    # Prefer compiled Rust policy binary if present for core single-step actions
-    if rust_binary and rust_binary.exists() and raw_action.get("action") in {"click", "type_text", "scroll", "wait", "done", "ask_user"} and mode == "step_approve":
+    # Guide mode always forbids OS input actions immediately
+    if mode == "guide" and raw_action.get("action") in INPUT_ACTIONS:
+        return {
+            "allowed": False,
+            "requires_confirmation": True,
+            "reason": "Guide Mode only allows visual annotations and voice guidance (no OS input).",
+            "blocked_rule": "guide_mode_no_input",
+            "payload_sha256": compute_payload_hash(raw_action),
+            "engine": "python_contract",
+        }
+
+    # 1. Prefer persistent Rust `nexus-desktop` daemon (covers ALL 11 actions, zero spawn overhead, epoch-aware)
+    client = rust_client or get_rust_desktop_client()
+    if client is not None and client.available and raw_action.get("action") in ALLOWED_ACTIONS:
+        verdict = client.verify_action(
+            raw_action,
+            target_is_elevated=target_is_elevated,
+            window_focused=window_focused,
+            epoch=epoch,
+        )
+        if verdict is not None:
+            combined_txt = f"{raw_action.get('target', '')} {raw_action.get('text', '')} {raw_action.get('reason', '')} {raw_action.get('expected_change', '')}".lower()
+            if raw_action.get("action") in {"annotate", "wait", "done", "ask_user"}:
+                verdict["requires_confirmation"] = False
+            elif mode == "copilot":
+                verdict["requires_confirmation"] = any(kw in combined_txt for kw in CONFIRM_REQUIRED_KEYWORDS)
+            else:
+                verdict["requires_confirmation"] = True
+            return verdict
+
+    # 2. Fallback: standalone `nexus-policy.exe` CLI for core actions
+    if rust_binary and rust_binary.exists() and raw_action.get("action") in ALLOWED_ACTIONS and mode == "step_approve":
         try:
             proc = subprocess.run(
                 [str(rust_binary)],

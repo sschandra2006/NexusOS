@@ -323,7 +323,7 @@ export default {
       await env.DB.prepare(
         `UPDATE command_queue
          SET status = ?1, result_summary = ?2, provider = ?3, decision_route = ?4, finished_at = ?5, updated_at = ?5
-         WHERE id = ?6`
+         WHERE id = ?6 AND status = 'claimed'`
       )
         .bind(
           status,

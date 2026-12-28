@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::{self, Read};
-use nexus_policy::{transform_crop_to_screen, verify_action, DesktopAction, Rect};
+use nexus_policy::{transform_crop_to_screen, verify_action, verify_approval_binding, DesktopAction, Rect};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -26,6 +26,15 @@ enum Request {
         monitor_origin_y: i32,
         #[serde(default = "default_scale")]
         dpi_scale: f64,
+    },
+    #[serde(rename = "verify_approval_binding")]
+    VerifyApprovalBinding {
+        approved_hwnd: String,
+        current_hwnd: String,
+        approved_frame_sha256: String,
+        current_frame_sha256: String,
+        now_epoch_sec: i64,
+        expires_epoch_sec: i64,
     },
 }
 
@@ -66,6 +75,24 @@ fn main() {
                 eprintln!("{{\"error\":\"invalid_coordinates\"}}");
                 std::process::exit(2);
             }
+        },
+        Ok(Request::VerifyApprovalBinding {
+            approved_hwnd,
+            current_hwnd,
+            approved_frame_sha256,
+            current_frame_sha256,
+            now_epoch_sec,
+            expires_epoch_sec,
+        }) => match verify_approval_binding(
+            &approved_hwnd,
+            &current_hwnd,
+            &approved_frame_sha256,
+            &current_frame_sha256,
+            now_epoch_sec,
+            expires_epoch_sec,
+        ) {
+            Ok(()) => println!("{}", serde_json::json!({ "ok": true, "reason": "Approval binding verified." })),
+            Err(reason) => println!("{}", serde_json::json!({ "ok": false, "reason": reason })),
         },
         Err(err) => {
             let msg = serde_json::json!({ "allowed": false, "reason": format!("Schema rejected: {err}"), "blocked_rule": "schema_parse" });

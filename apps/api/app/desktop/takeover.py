@@ -51,12 +51,8 @@ class TakeoverGuard:
         if self._last_ai_pos is None:
             return False
         ts = time.monotonic() if now_mono is None else now_mono
-        ax, ay, ats = self._last_ai_pos
-        if (ts - ats) <= self.ai_grace_sec:
-            if math.hypot(x - ax, y - ay) <= 12.0:
-                return True
-            return True  # brief grace window right after AI dispatched move
-        return False
+        _ax, _ay, ats = self._last_ai_pos
+        return (ts - ats) <= self.ai_grace_sec
 
     def is_human_takeover(
         self,

@@ -32,19 +32,31 @@ ALLOWED_SECTIONS = {
 }
 
 
+ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".docx", ".txt", ".md", ".csv", ".json"})
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
+_LAST_PROFILE_DIGEST: Dict[str, str] = {}
+
+
 def _reindex_profile_into_vectors(container: AppContainer) -> None:
+    import hashlib
+
     profile = container.vault.read_json("profile/profile.json", {})
     sections = {
         sec: container.vault.read_json(path, [])
         for sec, path in ALLOWED_SECTIONS.items()
     }
     text = json.dumps({"profile": profile, **sections}, indent=2, ensure_ascii=False)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    key = str(container.vault.root)
+    if _LAST_PROFILE_DIGEST.get(key) == digest:
+        return
     container.vectors.upsert_document(
         source_id="profile:canonical",
         title="Verified Personal Profile",
         doc_type="profile",
         text=text,
     )
+    _LAST_PROFILE_DIGEST[key] = digest
 
 
 @router.get("/profile")
@@ -138,6 +150,15 @@ def upload_document(
     session: Session = Depends(get_session),
 ) -> KnowledgeDocument:
     safe_name = Path(file.filename or "document.txt").name
+    ext = Path(safe_name).suffix.lower()
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext or 'none'}'. Allowed: {', '.join(sorted(ALLOWED_UPLOAD_EXTENSIONS))}",
+        )
+    raw_bytes = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 15 MB limit.")
     folder_map = {
         "resume": "documents/resumes",
         "certificate": "documents/certificates",
@@ -146,8 +167,7 @@ def upload_document(
     sub = folder_map.get(doc_type, "documents/notes")
     dest = container.vault.resolve_safe(f"{sub}/{safe_name}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with dest.open("wb") as out:
-        shutil.copyfileobj(file.file, out)
+    dest.write_bytes(raw_bytes)
 
     extracted = sanitize_untrusted_text(extract_text_from_file(dest))
     source_id = f"doc:{sub}/{safe_name}"

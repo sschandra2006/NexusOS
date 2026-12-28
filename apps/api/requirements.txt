@@ -24,5 +24,6 @@ onnxruntime>=1.20.0
 pystray>=0.19.5
 pywinauto>=0.6.8; sys_platform == "win32"
 sounddevice>=0.5.0
+pywebview>=5.0; sys_platform == "win32"
 # Optional desktop packaging / Qt UI:
 # PySide6>=6.8.0

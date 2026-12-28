@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from typing import Any, Dict
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.deps import AppContainer, get_container
 from app.graph.planner import plan_task_graph
-from app.voice.stt import clean_dictation_text, transcribe_wispr_local
+from app.voice.stt import clean_dictation_text, transcribe_wispr_local, warmup_whisper_async, whisper_status
 
 router = APIRouter(prefix="/api", tags=["voice-and-graph"])
 
@@ -27,22 +28,32 @@ def voice_status(container: AppContainer = Depends(get_container)) -> Dict[str, 
     return container.voice.status()
 
 
-@router.get("/voice/reference")
-def voice_reference(container: AppContainer = Depends(get_container)):
-    if not container.voice.ref_wav.exists():
-        raise HTTPException(status_code=404, detail="No reference voice sample saved in personal/voice/nexus_ref.wav.")
-    return FileResponse(str(container.voice.ref_wav), media_type="audio/wav")
+@router.post("/voice/warmup")
+def voice_warmup() -> Dict[str, Any]:
+    warmup_whisper_async()
+    return {"ok": True, "whisper": whisper_status()}
 
 
 @router.post("/voice/transcribe")
-async def voice_transcribe(file: UploadFile = File(...)) -> Dict[str, Any]:
+async def voice_transcribe(
+    file: UploadFile = File(...),
+    container: AppContainer = Depends(get_container),
+) -> Dict[str, Any]:
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio upload.")
     suffix = ".webm"
     if file.filename and "." in file.filename:
         suffix = "." + file.filename.rsplit(".", 1)[-1].lower()
-    return transcribe_wispr_local(data, suffix=suffix)
+    # Offload CPU-bound STT inference to worker thread so /api/health never freezes.
+    # Pass keyring-loaded Groq key & strict_gemini from settings (not just os.environ).
+    return await run_in_threadpool(
+        transcribe_wispr_local,
+        data,
+        suffix,
+        groq_api_key=container.settings.groq_api_key,
+        strict_gemini=container.settings.nexus_strict_gemini,
+    )
 
 
 @router.post("/voice/clean")

@@ -63,6 +63,17 @@ _VK_MAP = {
     "end": 0x23,
     "pageup": 0x21,
     "pagedown": 0x22,
+    "plus": 0xBB,
+    "equal": 0xBB,
+    "=": 0xBB,
+    "+": 0xBB,
+    "minus": 0xBD,
+    "-": 0xBD,
+    "comma": 0xBC,
+    ",": 0xBC,
+    "period": 0xBE,
+    ".": 0xBE,
+    "/": 0xBF,
 }
 
 
@@ -227,13 +238,13 @@ def send_hotkey(keys: List[str], expected_hwnd: Optional[int] = None) -> None:
     pressed: List[int] = []
     try:
         for vk in vks:
-            ev = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)))
+            ev = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
             _send_inputs(ev)
             pressed.append(vk)
             time.sleep(0.01)
     finally:
         for vk in reversed(pressed):
-            ev = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)))
+            ev = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
             _send_inputs(ev)
 
 

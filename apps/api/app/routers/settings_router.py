@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import time
 from typing import Any, Dict
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
@@ -77,11 +79,19 @@ def get_models_status(container: AppContainer = Depends(get_container)) -> Dict[
     kr_key = container.secrets.keyring.get_secret("gemini_api_key")
     has_gemini = bool(container.settings.gemini_api_key or kr_key)
     local = detect_local_models(container.settings)
+    cfg_json = container.vault.read_json("config.json", {})
+    strict_cfg_mismatch = bool(cfg_json.get("strict_gemini_desktop")) and not has_gemini and not bool(container.settings.nexus_strict_gemini)
     return {
         "gemini_configured": has_gemini,
         "gemini_model": container.settings.gemini_model,
         "gemini_live_model": container.settings.gemini_live_model,
         "strict_gemini": bool(container.settings.nexus_strict_gemini),
+        "strict_gemini_desktop": bool(cfg_json.get("strict_gemini_desktop", False)),
+        "gemini_mode_note": (
+            "config.json has strict_gemini_desktop=true, but no GEMINI_API_KEY is configured — running local Ollama auto mode."
+            if strict_cfg_mismatch
+            else ""
+        ),
         "keyring": container.secrets.keyring.status(),
         "local": local,
         "decision": container.decision.status(),
@@ -108,6 +118,7 @@ def get_hardware_status(container: AppContainer = Depends(get_container)) -> Dic
     return {
         "whisper": whisper_status(),
         "ollama": container.llm.ollama_runtime_status(),
+        "llamacpp": container.llm.llamacpp_runtime_status() if hasattr(container.llm, "llamacpp_runtime_status") else {"online": False},
         "system1": container.decision.system1.active_engine_name,
         "relay": container.relay.status() if getattr(container, "relay", None) else {"configured": False},
     }
@@ -119,15 +130,25 @@ def unload_hardware_models(container: AppContainer = Depends(get_container)) -> 
     whisper_freed = unload_whisper(only_if_idle_sec=0.0)
     ollama_stopped = container.llm.stop_managed_ollama(only_if_idle_sec=0.0)
     ollama_unload = container.llm.unload_ollama() if not ollama_stopped else {"ok": True, "unloaded": ["stopped_process"]}
+    llamacpp_stopped = (
+        container.llm.stop_managed_llamacpp(only_if_idle_sec=0.0)
+        if hasattr(container.llm, "stop_managed_llamacpp")
+        else False
+    )
     container.vault.append_audit(
         "hardware_models_unloaded",
-        {"whisper_freed": whisper_freed, "ollama_stopped": ollama_stopped},
+        {
+            "whisper_freed": whisper_freed,
+            "ollama_stopped": ollama_stopped,
+            "llamacpp_stopped": llamacpp_stopped,
+        },
     )
     return {
         "ok": True,
         "whisper_freed": whisper_freed,
         "ollama_stopped": ollama_stopped,
         "ollama_unload": ollama_unload,
+        "llamacpp_stopped": llamacpp_stopped,
     }
 
 
@@ -201,28 +222,13 @@ def delete_gemini_key(container: AppContainer = Depends(get_container)) -> Dict[
 
 @router.post("/transcribe")
 async def transcribe_voice(file: UploadFile = File(...)) -> Dict[str, Any]:
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="Empty audio upload.")
-    suffix = ".webm"
-    if file.filename and "." in file.filename:
-        suffix = "." + file.filename.rsplit(".", 1)[-1].lower()
-    return transcribe_audio_offline(data, suffix=suffix)
+    """Alias forwarding to the canonical /api/voice/transcribe handler."""
+    from app.routers.voice_graph_router import voice_transcribe
+
+    return await voice_transcribe(file=file)
 
 
-@router.post("/local-command")
-def run_local_command(
-    payload: LocalVoiceCommandRequest,
-    container: AppContainer = Depends(get_container),
-    session: Session = Depends(get_session),
-) -> Dict[str, Any]:
-    """Handle a spoken or typed command through Wispr cleanup -> Attention + Laya S1 -> Step-Graph / Local Action / Fast JSON Classifier / System 2."""
-    cmd = clean_dictation_text(payload.command)
-    if not cmd:
-        raise HTTPException(status_code=400, detail="Command text is required.")
-    src = (payload.source or "desktop_ui").strip()[:40]
-
-    # Build compact context spans pruned by Attention for the 4 GB VRAM budget
+def _load_system2_context(container: AppContainer, cmd: str):
     profile = container.vault.read_json("profile/profile.json", {})
     skills = container.vault.read_json("profile/skills.json", [])
     similar_cached = container.task_cache.lookup_similar(cmd, top_k=2)
@@ -247,223 +253,44 @@ def run_local_command(
                 "priority": 0.5,
             }
         )
+    return context_spans, cache_ref
 
-    # 1. Safety floor + Dual-Process Decision Harness (Laya S1 + Attention budget)
-    action = parse_safe_local_action(cmd)
-    multistep_browser = is_multistep_browser_command(cmd)
-    harness_res = container.decision.route_command(
-        command=cmd,
-        context_spans=context_spans,
-        has_deterministic_action=(action is not None and action.get("kind") != "blocked") or multistep_browser,
-        source="desktop",
+
+@router.post("/local-command")
+def run_local_command(
+    payload: LocalVoiceCommandRequest,
+    container: AppContainer = Depends(get_container),
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    """Handle a spoken or typed command via the unified CommandOrchestrator."""
+    cmd = clean_dictation_text(payload.command)
+    if not cmd:
+        raise HTTPException(status_code=400, detail="Command text is required.")
+    src = (payload.source or "desktop_ui").strip()[:40]
+    res = container.orchestrator.handle(
+        cmd,
+        source=src,
+        mode=payload.mode,
+        active_hwnd=payload.active_hwnd,
+        active_title=payload.active_title,
+        allow_gui_actions=True,
     )
-
-    if harness_res.final_route == "unsafe_block" or (action and action.get("kind") == "blocked"):
-        msg = (action or {}).get("reason") or harness_res.decision.reason
-        reply = f"Blocked by NEXUS safety policy: {msg}"
-        container.vault.append_audit("local_action_blocked", {"reason": msg[:200], "route": harness_res.final_route})
-        _record_chat(session, src, cmd, reply, "policy_gate", "blocked", harness_res.final_route, harness_res.total_latency_ms)
-        return {
-            "reply": reply,
-            "provider": "policy_gate",
-            "decision_trace": harness_res.trace,
-        }
-
-    # 2. Native in-app actions (agy CLI, pywinauto UIA clicks, safe SendInput typing/hotkeys)
-    from app.desktop.app_agent import execute_in_app_command, parse_in_app_command
-
-    in_app = parse_in_app_command(cmd)
-    if in_app is not None:
-        outcome = execute_in_app_command(
-            in_app,
-            active_hwnd=payload.active_hwnd,
-            active_title=payload.active_title,
-        )
-        sid = "agy_dispatch" if in_app.get("kind") == "agy_task" else "in_app_control"
-        container.skills.record_outcome(
-            skill_id=sid,
-            command=cmd,
-            ok=bool(outcome.get("ok")),
-            failure_reason="" if outcome.get("ok") else str(outcome.get("message", "")),
-            route="in_app",
-        )
-        container.vault.append_audit(
-            "in_app_action_executed",
-            {"kind": in_app.get("kind"), "ok": outcome.get("ok", False)},
-        )
-        reply = str(outcome.get("message") or ("Done." if outcome.get("ok") else "In-app action failed."))
-        prov = str(outcome.get("provider") or "app_agent")
-        st = "completed" if outcome.get("ok") else "failed"
-        _record_chat(session, src, cmd, reply, prov, st, "in_app", harness_res.total_latency_ms)
-        return {
-            "reply": reply,
-            "provider": prov,
-            "action_result": outcome,
-            "decision_trace": harness_res.trace,
-        }
-
-    # 3. Multi-step browser / media Step-Graph runs BEFORE bare URL opens!
-    if multistep_browser:
-        graph_res = container.graph.run_command(cmd, dry_run=False, source="desktop")
-        if graph_res.get("status") != "unmatched":
-            sid = str(graph_res.get("skill_id") or "youtube_play")
-            container.skills.record_outcome(
-                skill_id=sid,
-                command=cmd,
-                ok=bool(graph_res.get("ok")),
-                failure_reason="" if graph_res.get("ok") else str(graph_res.get("message", "")),
-                route="step_graph",
-            )
-            reply = str(graph_res.get("message") or "Browser workflow finished.")
-            if graph_res.get("ok"):
-                container.task_cache.record_success(
-                    command=cmd,
-                    provider="step_graph_playwright",
-                    reply=reply,
-                    skill_id=sid,
-                    final_url=str(graph_res.get("final_url") or ""),
-                    steps_summary=[str(s.get("label") or "") for s in (graph_res.get("steps") or [])],
-                )
-            else:
-                container.task_cache.invalidate(cmd, reason=reply)
-            _record_chat(session, src, cmd, reply, "step_graph_playwright", "completed" if graph_res.get("ok") else "failed", "step_graph", harness_res.total_latency_ms)
-            return {
-                "reply": reply,
-                "provider": "step_graph_playwright",
-                "graph_run": graph_res,
-                "cache_ref": cache_ref,
-                "decision_trace": harness_res.trace,
-            }
-
-    # 4. Single-pass fast structured JSON classifier (1–3s, think=False, supports Start Menu + in-app + clarify!)
-    if action is None and harness_res.final_route in {"local_action", "desktop_control"}:
-        classified = classify_action_with_ollama(container.llm, cmd, active_title=payload.active_title)
-        if classified is not None:
-            ckind = classified.get("kind")
-            if ckind == "clarify":
-                reply = str(classified.get("message") or "Which app or project should I open?")
-                _record_chat(session, src, cmd, reply, "ollama_clarify", "completed", harness_res.final_route, harness_res.total_latency_ms)
-                return {
-                    "reply": reply,
-                    "provider": "ollama_clarify",
-                    "cache_ref": cache_ref,
-                    "decision_trace": harness_res.trace,
-                }
-            if ckind in {"uia_click", "hotkey"}:
-                outcome = execute_in_app_command(
-                    classified,
-                    active_hwnd=payload.active_hwnd,
-                    active_title=payload.active_title,
-                )
-                reply = str(outcome.get("message") or ("Done." if outcome.get("ok") else "In-app action failed."))
-                prov = str(outcome.get("provider") or "app_agent")
-                st = "completed" if outcome.get("ok") else "failed"
-                container.vault.append_audit("in_app_action_executed", {"kind": ckind, "ok": outcome.get("ok", False)})
-                _record_chat(session, src, cmd, reply, prov, st, "in_app", harness_res.total_latency_ms)
-                return {
-                    "reply": reply,
-                    "provider": prov,
-                    "action_result": outcome,
-                    "cache_ref": cache_ref,
-                    "decision_trace": harness_res.trace,
-                }
-            action = classified
-
-    if action is not None:
-        outcome = execute_safe_local_action(action)
-        sid = "open_desktop_app" if action.get("kind") in {"open_desktop_app", "open_app"} else "open_website"
-        reply = str(outcome.get("message") or outcome.get("error") or "No local action executed.")
-        container.skills.record_outcome(
-            skill_id=sid,
-            command=cmd,
-            ok=bool(outcome.get("executed")),
-            failure_reason="" if outcome.get("executed") else str(outcome.get("error") or reply),
-            route="local_action",
-        )
-        if outcome.get("executed"):
-            container.task_cache.record_success(
-                command=cmd,
-                provider="local_action",
-                reply=reply,
-                skill_id=sid,
-                final_url=str(outcome.get("url") or ""),
-            )
-        container.vault.append_audit(
-            "local_action_executed",
-            {"kind": action.get("kind"), "label": action.get("label", ""), "executed": outcome.get("executed", False)},
-        )
-        prov = "local_action" if outcome.get("executed") else "policy_gate"
-        st = "completed" if outcome.get("executed") else "blocked"
-        _record_chat(session, src, cmd, reply, prov, st, "local_action", harness_res.total_latency_ms)
-        return {
-            "reply": reply,
-            "provider": prov,
-            "action_result": outcome,
-            "cache_ref": cache_ref,
-            "decision_trace": harness_res.trace,
-        }
-
-    # 5. If routed as desktop_control and still unmatched, inspect controls in active window instead of dead-end message!
-    if harness_res.final_route == "desktop_control":
-        if payload.active_hwnd:
-            inspected = execute_in_app_command(
-                {"kind": "uia_inspect"},
-                active_hwnd=payload.active_hwnd,
-                active_title=payload.active_title,
-            )
-            if inspected.get("ok") and inspected.get("controls"):
-                reply = f"Couldn't match that UI step directly. {inspected.get('message')}"
-                _record_chat(session, src, cmd, reply, "pywinauto_uia", "completed", "desktop_control", harness_res.total_latency_ms)
-                return {
-                    "reply": reply,
-                    "provider": "pywinauto_uia",
-                    "action_result": inspected,
-                    "decision_trace": harness_res.trace,
-                }
-        reply = "Say the exact control or app name (for example: 'open Notepad', 'click Save button', or 'in Antigravity run tests')."
-        _record_chat(session, src, cmd, reply, "desktop_router", "completed", "desktop_control", harness_res.total_latency_ms)
-        return {
-            "reply": reply,
-            "provider": "desktop_router",
-            "decision_trace": harness_res.trace,
-        }
-
-    # 6. General reasoning / drafting escalated to System 2 (think=False fast mode) with attention-pruned context
-    pruned_ctx = harness_res.attention.to_context_text()
-    active_ctx = f" Active window: {payload.active_title}." if payload.active_title else ""
-    system_prompt = (
-        "You are NEXUS, the user's calm, direct local-first personal AI assistant. "
-        "No fluff, no AI clichés, no robotic phrasing. Respond in 2–4 concise, practical sentences. "
-        f"Mode: {payload.mode}.{active_ctx} {pruned_ctx}"
-    ).strip()
-    res = container.llm.generate(
-        prompt=cmd,
-        system_prompt=system_prompt,
-        fallback_text=f"Received command: '{cmd}'. Local Ollama ({container.settings.ollama_model}) is currently unreachable or returned no text.",
+    _record_chat(
+        session,
+        src,
+        res.get("command") or cmd,
+        str(res.get("reply") or ""),
+        str(res.get("provider") or ""),
+        str(res.get("status") or "completed"),
+        str(res.get("route") or ""),
+        float(res.get("latency_ms") or 0.0),
     )
-    reply_text = (res.get("text") or "").strip() or f"No action executed for '{cmd}'."
-    if res["provider"] == "ollama" and (res.get("text") or "").strip():
-        container.task_cache.record_success(
-            command=cmd,
-            provider="ollama",
-            reply=reply_text,
-            skill_id="chat_reply",
-        )
-    container.vault.append_audit(
-        "voice_command_processed",
-        {
-            "provider": res["provider"],
-            "command_len": len(cmd),
-            "mode": payload.mode,
-            "system1_route": harness_res.decision.route,
-            "tokens_saved": harness_res.attention.tokens_saved,
-        },
-    )
-    st = "completed" if res["provider"] not in {"offline", "gemini_error", "gemini_unavailable"} else "failed"
-    _record_chat(session, src, cmd, reply_text, res["provider"], st, harness_res.final_route, harness_res.total_latency_ms)
-    return {
-        "reply": reply_text,
+    out: Dict[str, Any] = {
+        "reply": res["reply"],
         "provider": res["provider"],
-        "cache_ref": cache_ref,
-        "decision_trace": harness_res.trace,
+        "decision_trace": res.get("decision_trace", {}),
     }
+    for key in ("action_result", "graph_run", "cache_ref"):
+        if key in res:
+            out[key] = res[key]
+    return out

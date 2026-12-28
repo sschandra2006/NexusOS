@@ -73,7 +73,7 @@ def test_laya_system1_routes_abstains_and_blocks_critical():
 
 
 def test_harness_escalation_and_mobile_endpoints(tmp_path: Path):
-    harness = DecisionHarness(system2_model="qwen3:4b", context_token_budget=1200)
+    harness = DecisionHarness(system2_model="qwen2.5:3b", context_token_budget=1200)
     r_fast = harness.route_command("open youtube", has_deterministic_action=True, source="mobile")
     assert r_fast.final_route == "local_action"
     assert r_fast.escalated_to_system2 is False
@@ -93,7 +93,7 @@ def test_harness_escalation_and_mobile_endpoints(tmp_path: Path):
             nexus_use_keyring=False,
             nexus_scheduler_enabled=False,
             nexus_remote_token="",
-            ollama_model="qwen3:4b",
+            ollama_model="qwen2.5:3b",
         )
     )
 

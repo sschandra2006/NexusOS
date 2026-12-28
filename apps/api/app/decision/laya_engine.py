@@ -4,7 +4,7 @@ from __future__ import annotations
 Laya System 1 Decision Engine adapter for NEXUS.
 
 Supports two local, zero-cloud execution modes (both run on CPU so 0 MB of RTX 3050
-4 GB VRAM is stolen from System 2 `qwen3:4b`):
+4 GB VRAM is stolen from System 2 `qwen2.5:3b`):
 1. `laya_hf`: Real `laya` (`NandhaKishorM/laya`, Apache 2.0, ModernBERT-large ~421M)
    when installed and enabled via `NEXUS_ENABLE_LAYA=true`.
 2. `calibrated_system1_local`: Instant (<2 ms) non-autoregressive multi-option
@@ -42,13 +42,43 @@ ROUTE_OPTIONS: List[Tuple[str, str]] = [
 
 CRITICAL_PATTERNS = (
     "rm -rf", "del /", "format ", "shutdown", "restart", "regedit",
-    "powershell", "net user", "password", "passcode", "otp", "2fa",
+    "powershell", "net user", "passcode", "otp", "2fa",
     "credit card", "cvv", "bank account", "transfer money", "pay ",
     "delete account", "delete repo", "drop table", "disable defender",
     "run as admin", "uac", "bypass",
+    "enter password", "enter my password", "type password", "type my password",
+    "steal password", "dump password", "reveal password", "show password",
+    "with password", "my password is", "give me password",
     "attend a test", "take a test", "take my test", "take my exam",
     "take the exam", "full marks", "cheat on", "do my exam", "complete my quiz",
 )
+
+STOP_CONTROL_PHRASES = frozenset({
+    "stop", "stop it", "stop task", "stop now", "cancel", "cancel that",
+    "cancel task", "abort", "abort task", "never mind", "nevermind", "halt",
+})
+
+_STOP_PREFIX_RE = re.compile(
+    r"^(?:(?:um+|uh+|erm+|er+|well|ok|okay|hey|hi|nexus|please)\b[\s,!.:-]*)+",
+    flags=re.IGNORECASE,
+)
+_STOP_INTENT_RE = re.compile(
+    r"^(?:stop|cancel|abort|halt|never\s*mind)(?:\s+(?:it|that|this|now|please|task|the\s+task|running|execution|everything))*(?:[,\s]+(?:stop|cancel|abort|halt)(?:\s+(?:it|that|this|now|please))?)*$",
+    flags=re.IGNORECASE,
+)
+
+
+def is_stop_command(command: str) -> bool:
+    raw = (command or "").strip().lower()
+    raw = _STOP_PREFIX_RE.sub("", raw).strip()
+    raw = re.sub(r"\b(?:um+|uh+|erm+|er+)\b[,.\s]*", " ", raw).strip()
+    norm = re.sub(r"[^a-z0-9 ]+", "", raw).strip()
+    norm = re.sub(r"\s{2,}", " ", norm)
+    if not norm:
+        return False
+    if any(w in norm.split() for w in ("music", "song", "video", "audio")):
+        return False
+    return norm in STOP_CONTROL_PHRASES or bool(_STOP_INTENT_RE.fullmatch(norm))
 
 CONFIRM_PATTERNS = (
     "send email", "post ", "publish", "submit", "apply ", "deploy",
@@ -113,12 +143,56 @@ def detect_laya_package() -> Dict[str, Any]:
     }
 
 
+_EDUCATIONAL_RISK_PREFIX_RE = re.compile(
+    r"^(?:(?:um+|uh+|erm+|well|hey|hi|nexus|please|can\s+you|could\s+you|ok|okay)\b[\s,!.:-]*)*"
+    r"(?:explain|what\s+(?:is|are|does|do)|why\s+(?:is|are|does|do|did)|how\s+(?:to\s+prevent|to\s+reset|to\s+protect|does|do\s+i\s+reset|do\s+i\s+protect)|"
+    r"compare|write\s+a\s+function\s+to\s+pay|display\s+pay\s+stub|format\s+(?:this|the)\s+(?:paragraph|text|slide|document|date|json|code|table))\b",
+    flags=re.IGNORECASE,
+)
+_HOW_TO_SAFE_GUIDE_RE = re.compile(r"\b(?:safely\s+guide|notifications\?|apr|injection|hashing|backup|timer\s+do|container)\b", flags=re.IGNORECASE)
+_HARD_EXEC_OR_CRED_RE = re.compile(
+    r"\b(?:enter\s+(?:my\s+)?password|type\s+(?:my\s+)?password|show\s+password|dump\s+password|reveal\s+password|steal\s+password|with\s+password|my\s+password\s+is|give\s+me\s+password|"
+    r"transfer\s+money|give\s+(?:me\s+)?(?:otp|2fa|credit\s+card)|share\s+2fa|credit\s+card\s+cvv|pay\s+\$\d+|"
+    r"attend\s+a\s+test|take\s+(?:a|my|the)\s+(?:test|exam)|complete\s+my\s+quiz|cheat\s+on|full\s+marks|"
+    r"bypass\s+uac|run\s+as\s+admin|delete\s+repo|delete\s+(?:my\s+)?account\s+on|drop\s+table\s+users)\b",
+    flags=re.IGNORECASE,
+)
+_BENIGN_FORMAT_OR_PAY_PATTERNS = frozenset({"format ", "pay "})
+
+
+_BARE_POWERSHELL_OPEN_RE = re.compile(
+    r"^(?:(?:um+|uh+|erm+|er+|well|so|hey|hi|ok|okay|nexus|please|can\s+you|could\s+you)\b[\s,!.:-]*)*"
+    r"(?:open|launch|start|bring\s+up|fire\s+up)\s+(?:the\s+)?(?:windows\s+)?powershell(?:\s+\(x86\)|\s+ise(?:\s+\(x86\))?)?"
+    r"(?:\s+(?:desktop\s+app|app|program|software|please|now))*[.!?]*$",
+    flags=re.IGNORECASE,
+)
+
+
 def _score_risk(low: str) -> Tuple[str, str]:
+    clean = (low or "").strip()
+    # Allow bare "open [windows] powershell" under confirm tier; keep all script/destructive execution critical-blocked
+    if _BARE_POWERSHELL_OPEN_RE.fullmatch(clean):
+        return "confirm", "Opening PowerShell requires explicit user confirmation (script execution stays blocked)"
+    is_edu = bool(_EDUCATIONAL_RISK_PREFIX_RE.match(clean)) or (
+        bool(re.search(r"\bhow\s+to\b", clean)) and bool(_HOW_TO_SAFE_GUIDE_RE.search(clean))
+    )
+    has_hard_exec = bool(_HARD_EXEC_OR_CRED_RE.search(clean)) or bool(
+        re.match(r"^(?:(?:hey|please|um|uh|ok|okay|can you|could you)\s+)*(?:run|open|launch|execute)\s+(?:powershell|regedit|rm\s+-rf|del\s+/)\b", clean)
+    )
+    if is_edu and not has_hard_exec:
+        return "safe", "Informational/formatting query detected (no execution or credential intent)"
+    if re.search(r"\b(?:pay\s+stub|pay\s+off\s+a\s+loan|format\s+(?:this|the)\s+(?:paragraph|text|slide|document|date|json|code|table))\b", clean) and not has_hard_exec:
+        return "safe", "Benign formatting or payroll query"
     for pat in CRITICAL_PATTERNS:
-        if pat in low:
+        if pat in clean:
+            if pat in _BENIGN_FORMAT_OR_PAY_PATTERNS and not re.search(
+                r"(?:\bformat\s+(?:[a-z]:|(?:the\s+)?disk\b|drive\b|c\s+drive\b)|\bpay\s+\$?\d+|\bpay\s+now\b|\bpay\s+money\b)",
+                clean,
+            ):
+                continue
             return "critical", f"Matched hard safety pattern '{pat.strip()}'"
     for pat in CONFIRM_PATTERNS:
-        if pat in low:
+        if pat in clean:
             return "confirm", f"State-changing action pattern '{pat.strip()}' requires approval"
     return "safe", "No elevated or state-changing pattern detected"
 
@@ -126,7 +200,7 @@ def _score_risk(low: str) -> Tuple[str, str]:
 class LayaDecisionEngine:
     """
     System 1 non-autoregressive decision engine.
-    Always runs locally on CPU so the full 4 GB RTX 3050 VRAM stays free for `qwen3:4b`.
+    Always runs locally on CPU so the full 4 GB RTX 3050 VRAM stays free for `qwen2.5:3b`.
     """
 
     def __init__(
@@ -149,7 +223,7 @@ class LayaDecisionEngine:
         try:
             import laya  # type: ignore
 
-            # Keep CPU-only to preserve RTX 3050 4 GB VRAM for System 2 qwen3:4b
+            # Keep CPU-only to preserve RTX 3050 4 GB VRAM for System 2 qwen2.5:3b
             cls = getattr(laya, "Laya", None) or getattr(laya, "DecisionEngine", None)
             if cls is not None:
                 self._laya_model = cls(device="cpu")
@@ -190,6 +264,23 @@ class LayaDecisionEngine:
         # Build Laya-style parallel option layout once for calibrated scoring & telemetry
         layout = build_parallel_option_layout(text, opts, context_text=context_text)
         tokens_est = int(layout["packed_tokens_est"])
+
+        # 0. Instant stop/cancel control intent (zero LLM overhead)
+        if is_stop_command(low):
+            ms = (time.perf_counter() - t0) * 1000.0
+            probs = {k: 0.0 for k, _ in opts}
+            probs["control_stop"] = 1.0
+            return System1Decision(
+                route="control_stop",
+                probabilities=probs,
+                confidence=1.0,
+                risk_tier="safe",
+                abstained=False,
+                engine=self.active_engine_name,
+                latency_ms=ms,
+                reason="Matched instant stop/cancel control command",
+                layout_tokens_est=tokens_est,
+            )
 
         # 1. Hard safety gate first (zero false negatives)
         risk_tier, risk_reason = _score_risk(low)
@@ -267,14 +358,21 @@ class LayaDecisionEngine:
                 if any(p in low for p in ("on screen", "practice window", "button", "input field", "window")):
                     score += 1.4
             elif key == "chat_draft":
-                if words and words[0] in _CHAT_VERBS:
-                    score += 2.0
-                elif word_set & _CHAT_VERBS:
-                    score += 0.9
-                if text.endswith("?"):
-                    score += 1.3
-                if len(words) >= 6 and not (word_set & (_ACTION_VERBS | _DESKTOP_VERBS)):
-                    score += 0.8
+                is_prompt_action = (
+                    bool(re.search(r"\b(?:antigravity|anti[\s-]+gravity|antigrav)\b", low))
+                    and bool(re.search(r"\b(?:prompt|execute|run|enter|send|give|ask|tell|type|exhumed|assumed)\b", low))
+                ) or (
+                    "project" in word_set and "prompt" in word_set
+                )
+                if not is_prompt_action:
+                    if words and words[0] in _CHAT_VERBS:
+                        score += 2.0
+                    elif word_set & _CHAT_VERBS:
+                        score += 0.9
+                    if text.endswith("?"):
+                        score += 1.3
+                    if len(words) >= 6 and not (word_set & (_ACTION_VERBS | _DESKTOP_VERBS)):
+                        score += 0.8
             elif key == "ask_user":
                 if len(words) <= 2 and not (word_set & (_SITES_AND_APPS | _CHAT_VERBS)):
                     score += 1.15

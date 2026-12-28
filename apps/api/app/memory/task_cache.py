@@ -21,6 +21,15 @@ from app.models.db import utc_now_iso
 
 _FORBIDDEN_PROVIDERS = frozenset({"policy_gate", "offline", "gemini_error", "gemini_unavailable"})
 _FORBIDDEN_WORDS = ("password", "passcode", "otp", "2fa", "credit card", "cvv", "api key", "token", "secret")
+_POISONED_REPLY_MARKERS = (
+    "no_think",
+    "user's instruction",
+    "as nexus, i must",
+    "the active window is",
+    "antigravity active window",
+    "thinking process:",
+    "internal reasoning:",
+)
 
 
 def _normalize_cmd(cmd: str) -> str:
@@ -63,14 +72,37 @@ class TaskCache:
         self._entries = {str(it["key"]): it for it in items}
         self.path.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    def _safe_to_cache(self, command: str, provider: str) -> bool:
-        if provider in _FORBIDDEN_PROVIDERS:
+    def _safe_to_cache(
+        self,
+        command: str,
+        provider: str,
+        reply: str = "",
+        steps_summary: Optional[List[str]] = None,
+    ) -> bool:
+        if provider in _FORBIDDEN_PROVIDERS or provider in {"clarify", "validation"}:
             return False
         low = _normalize_cmd(command)
         if not low or len(low) < 3:
             return False
         if any(w in low for w in _FORBIDDEN_WORDS):
             return False
+        # Never cache agent_loop turns that executed zero tools/steps.
+        if provider.startswith("agent_loop") and not list(steps_summary or []):
+            return False
+        # Reject truncated Google URLs and false-positive homepage YouTube play claims.
+        if any("google.com/s)" in str(s).lower() or "google.com/s " in str(s).lower() for s in (steps_summary or [])):
+            return False
+        if (reply or "").strip().lower() == "playing/opened: youtube":
+            return False
+        # Reject leaked reasoning monologues & meta-mode echoes before writing to disk.
+        if reply:
+            reply_low = reply.lower()
+            if any(m in reply_low for m in _POISONED_REPLY_MARKERS):
+                return False
+            from app.llm.provider import strip_reasoning_leak
+
+            if not strip_reasoning_leak(reply):
+                return False
         return True
 
     def lookup_exact(self, command: str) -> Optional[Dict[str, Any]]:
@@ -105,11 +137,17 @@ class TaskCache:
         final_url: str = "",
         steps_summary: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
-        if not self._safe_to_cache(command, provider):
-            return None
         clean_reply = (reply or "").strip()
         if not clean_reply:
             return None
+        from app.llm.provider import strip_reasoning_leak
+
+        stripped = strip_reasoning_leak(clean_reply)
+        if not stripped:
+            return None
+        if not self._safe_to_cache(command, provider, reply=stripped, steps_summary=steps_summary):
+            return None
+        clean_reply = stripped
         key = _cache_key(command)
         now = utc_now_iso()
         existing = self._entries.get(key)

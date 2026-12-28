@@ -33,20 +33,33 @@ export function App() {
   }
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('summon') === '1') {
-      setTab('nexus');
-      setSummonToken((n) => n + 1);
-    } else if (params.get('view') === 'history') {
-      setTab('history');
-    } else {
-      setTab('settings');
-    }
+    const applySearch = (searchStr: string) => {
+      const params = new URLSearchParams(searchStr);
+      if (params.get('summon') === '1') {
+        setTab('nexus');
+        setSummonToken((n) => n + 1);
+      } else if (params.get('view') === 'history') {
+        setTab('history');
+      } else {
+        setTab('settings');
+      }
+    };
+    (window as any).__NEXUS_APP_READY = true;
+    applySearch(window.location.search);
+    const onNavigate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ search?: string }>).detail;
+      applySearch(detail?.search ?? window.location.search);
+      refreshHw();
+    };
+    window.addEventListener('nexus:navigate', onNavigate);
     refreshHw();
     const id = setInterval(() => {
       if (!document.hidden) refreshHw();
-    }, 8000);
-    return () => clearInterval(id);
+    }, 20000);
+    return () => {
+      window.removeEventListener('nexus:navigate', onNavigate);
+      clearInterval(id);
+    };
   }, []);
 
   const llmLoaded = (hw?.ollama?.loaded_models || []).length > 0;

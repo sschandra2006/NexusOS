@@ -65,6 +65,10 @@ class CloudRelaySync:
         self.last_error: str = ""
         self.last_pulled_count: int = 0
         self.total_processed: int = 0
+        self._http = httpx.Client(
+            timeout=httpx.Timeout(12.0, connect=3.0),
+            limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+        )
 
     def _relay_creds(self) -> tuple[str, str]:
         url = (self.container.settings.nexus_relay_url or "").strip().rstrip("/")
@@ -110,9 +114,8 @@ class CloudRelaySync:
                 "vram_mb": 2236 if rt.get("loaded_models") else 0,
                 "last_seen_at": utc_now_iso(),
             }
-            with httpx.Client(timeout=8.0) as client:
-                r = client.post(f"{url}/api/relay/heartbeat", json=payload, headers=self._headers(tok))
-                return r.status_code < 300
+            r = self._http.post(f"{url}/api/relay/heartbeat", json=payload, headers=self._headers(tok), timeout=8.0)
+            return r.status_code < 300
         except Exception as exc:
             self.last_error = f"heartbeat_failed: {str(exc)[:120]}"
             return False
@@ -122,18 +125,18 @@ class CloudRelaySync:
         if not (url and tok and cloud_id):
             return
         try:
-            with httpx.Client(timeout=10.0) as client:
-                client.post(
-                    f"{url}/api/relay/commands/{cloud_id}/result",
-                    json={
-                        "status": status,
-                        "result_summary": (reply or "")[:1500],
-                        "provider": provider,
-                        "decision_route": route,
-                        "finished_at": utc_now_iso(),
-                    },
-                    headers=self._headers(tok),
-                )
+            self._http.post(
+                f"{url}/api/relay/commands/{cloud_id}/result",
+                json={
+                    "status": status,
+                    "result_summary": (reply or "")[:1500],
+                    "provider": provider,
+                    "decision_route": route,
+                    "finished_at": utc_now_iso(),
+                },
+                headers=self._headers(tok),
+                timeout=10.0,
+            )
         except Exception as exc:
             self.last_error = f"result_post_failed: {str(exc)[:120]}"
 
@@ -208,71 +211,25 @@ class CloudRelaySync:
                 reply = "Command expired before Desktop came online."
                 status, provider, route = "expired", "policy_gate", "expired"
             else:
-                action = parse_safe_local_action(cmd)
-                multistep = is_multistep_browser_command(cmd)
-                harness_res = self.container.decision.route_command(
-                    command=cmd,
-                    context_spans=[],
-                    has_deterministic_action=(action is not None and action.get("kind") != "blocked") or multistep,
-                    source="mobile_queue",
-                )
-                route = harness_res.final_route
                 age_sec = _age_seconds(created_at)
-                is_gui_action = bool(action and action.get("kind") != "blocked") or multistep or route == "desktop_control"
-
-                if route == "unsafe_block" or (action and action.get("kind") == "blocked"):
-                    reply = f"Blocked by Desktop safety policy: {(action or {}).get('reason') or harness_res.decision.reason}"
-                    status, provider = "blocked", "policy_gate"
-                elif is_gui_action and age_sec > stale_gui_sec:
+                is_stale_gui = age_sec > stale_gui_sec
+                action_probe = parse_safe_local_action(cmd)
+                multistep_probe = is_multistep_browser_command(cmd)
+                if is_stale_gui and (multistep_probe or (action_probe and action_probe.get("kind") != "blocked")):
                     mins = int(age_sec // 60)
                     reply = f"Queued {mins}m ago — held for 1-click confirmation on Desktop so your screen isn't hijacked."
-                    status, provider = "needs_desktop", "freshness_gate"
-                elif multistep:
-                    gres = self.container.graph.run_command(cmd, dry_run=False, source="mobile_queue")
-                    reply = str(gres.get("message") or "Browser workflow finished.")
-                    status = "completed" if gres.get("ok") else str(gres.get("status") or "failed")
-                    provider = "step_graph_playwright"
-                elif action is not None:
-                    out = execute_safe_local_action(action)
-                    reply = str(out.get("message") or "Done.")
-                    status = "completed" if out.get("executed") else "blocked"
-                    provider = "local_action" if out.get("executed") else "policy_gate"
-                elif route == "local_action" and harness_res.escalated_to_system2:
-                    classified = classify_action_with_ollama(self.container.llm, cmd)
-                    if classified and classified.get("kind") == "clarify":
-                        reply = str(classified.get("message") or "Please specify which app or task.")
-                        status, provider = "completed", "ollama_clarify"
-                    elif classified and classified.get("kind") in {"open_url", "open_app", "open_desktop_app"}:
-                        if age_sec > stale_gui_sec:
-                            mins = int(age_sec // 60)
-                            reply = f"Queued {mins}m ago — held for confirmation on Desktop."
-                            status, provider = "needs_desktop", "freshness_gate"
-                        else:
-                            out = execute_safe_local_action(classified)
-                            reply = str(out.get("message") or "Done.")
-                            status = "completed" if out.get("executed") else "blocked"
-                            provider = "local_action" if out.get("executed") else "policy_gate"
-                    else:
-                        llm_res = self.container.llm.generate(
-                            prompt=cmd,
-                            system_prompt="You are NEXUS Desktop replying concisely (1–3 sentences) to a queued phone command.",
-                            fallback_text="Desktop received the command, but no local LLM is reachable.",
-                        )
-                        reply = llm_res["text"]
-                        provider = llm_res["provider"]
-                        status = "completed" if provider not in {"offline", "gemini_error", "gemini_unavailable"} else "failed"
-                elif route == "desktop_control":
-                    reply = "UI control command queued — confirm directly on your PC Dashboard."
-                    status, provider = "needs_desktop", "desktop_router"
+                    status, provider, route = "needs_desktop", "freshness_gate", "freshness_gate"
                 else:
-                    llm_res = self.container.llm.generate(
-                        prompt=cmd,
-                        system_prompt="You are NEXUS Desktop replying concisely (1–3 sentences) to a queued phone command.",
-                        fallback_text="Desktop received the command, but no local LLM is reachable.",
+                    orch_res = self.container.orchestrator.handle(
+                        cmd,
+                        source="mobile_queue",
+                        allow_gui_actions=not is_stale_gui,
+                        allow_agent_loop=not is_stale_gui,
                     )
-                    reply = llm_res["text"]
-                    provider = llm_res["provider"]
-                    status = "completed" if provider not in {"offline", "gemini_error", "gemini_unavailable"} else "failed"
+                    reply = str(orch_res.get("reply") or "")
+                    provider = str(orch_res.get("provider") or "")
+                    status = str(orch_res.get("status") or "completed")
+                    route = str(orch_res.get("route") or "")
 
             row.status = status
             row.result_summary = (reply or "")[:1500]
@@ -300,16 +257,16 @@ class CloudRelaySync:
             return {"ok": True, "reason": "sync_in_progress", "processed": []}
         try:
             self.send_heartbeat("online")
-            with httpx.Client(timeout=12.0) as client:
-                resp = client.get(
-                    f"{url}/api/relay/pending?limit={max(1, min(25, limit))}",
-                    headers=self._headers(tok),
-                )
-                if resp.status_code >= 300:
-                    self.last_error = f"http_{resp.status_code}"
-                    return {"ok": False, "reason": self.last_error, "processed": []}
-                data = resp.json() if resp.content else {}
-                items: List[Dict[str, Any]] = list(data.get("commands") or [])
+            resp = self._http.get(
+                f"{url}/api/relay/pending?limit={max(1, min(25, limit))}",
+                headers=self._headers(tok),
+                timeout=12.0,
+            )
+            if resp.status_code >= 300:
+                self.last_error = f"http_{resp.status_code}"
+                return {"ok": False, "reason": self.last_error, "processed": []}
+            data = resp.json() if resp.content else {}
+            items: List[Dict[str, Any]] = list(data.get("commands") or [])
             results = [self._process_one(it, is_start_check=is_start_check) for it in items]
             self.last_sync_at = utc_now_iso()
             self.last_error = ""

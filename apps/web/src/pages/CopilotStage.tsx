@@ -30,9 +30,9 @@ interface Props {
 }
 
 const PAUSE_OPTIONS = [
-  { label: '2s', ms: 2000 },
-  { label: '3s', ms: 2800 },
-  { label: '4.5s', ms: 4500 },
+  { label: '1.5s', ms: 1500 },
+  { label: '2.5s', ms: 2500 },
+  { label: '4s', ms: 4000 },
   { label: 'Manual', ms: 0 },
 ];
 
@@ -51,15 +51,15 @@ export const CopilotStage: React.FC<Props> = ({
   summonToken = 0,
 }) => {
   const [orbState, setOrbState] = useState<OrbState>('standby');
-  const [activeBrain, setActiveBrain] = useState('qwen3:4b · Local');
+  const [activeBrain, setActiveBrain] = useState('qwen2.5:3b · Local');
   const [voiceMode, setVoiceMode] = useState<VoiceMode>(() =>
     localStorage.getItem('nexus_voice_mode') === 'whisper' ? 'whisper' : 'instant'
   );
   const [pauseMs, setPauseMs] = useState<number>(() => {
     const saved = localStorage.getItem('nexus_voice_pause_ms');
-    if (saved === null || saved === '') return 2800;
+    if (saved === null || saved === '') return 1500;
     const raw = Number(saved);
-    return Number.isFinite(raw) && [0, 2000, 2800, 4500].includes(raw) ? raw : 2800;
+    return Number.isFinite(raw) && [0, 1500, 2500, 4000].includes(raw) ? raw : 1500;
   });
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -88,7 +88,7 @@ export const CopilotStage: React.FC<Props> = ({
     fetch('/api/settings/models')
       .then((r) => r.json())
       .then((d) => {
-        const model = d?.local?.active_text_model || 'qwen3:4b';
+        const model = d?.local?.active_text_model || 'qwen2.5:3b';
         const online = d?.local?.ollama_online;
         setActiveBrain(online ? `${model} · Laya S1 (Local)` : 'Offline mode');
       })
@@ -233,7 +233,10 @@ export const CopilotStage: React.FC<Props> = ({
     } catch {
       // ignore
     }
-    await fetch('/api/graph/stop', { method: 'POST' }).catch(() => {});
+    await Promise.all([
+      fetch('/api/graph/stop', { method: 'POST' }).catch(() => {}),
+      fetch('/api/desktop/stop', { method: 'POST' }).catch(() => {}),
+    ]);
     setHint('Stopped active command.');
   }
 
@@ -405,11 +408,18 @@ export const CopilotStage: React.FC<Props> = ({
       };
       rec.onresult = (ev: any) => {
         if (abortedRef.current) return;
-        let combined = '';
+        let finalText = '';
+        let interimText = '';
         for (let i = 0; i < ev.results.length; i++) {
-          combined += ev.results[i][0].transcript + ' ';
+          const res = ev.results[i];
+          const chunk = res[0]?.transcript || '';
+          if (res.isFinal) {
+            finalText += chunk + ' ';
+          } else {
+            interimText += chunk + ' ';
+          }
         }
-        latest = combined.replace(/\s+/g, ' ').trim();
+        latest = `${finalText}${interimText}`.replace(/\s+/g, ' ').trim();
         if (latest) {
           setInput(latest);
           scheduleSubmit(latest);
@@ -467,12 +477,10 @@ export const CopilotStage: React.FC<Props> = ({
       return;
     }
 
-    // Allow immediate voice barge-in even while a previous task is running!
+    // Tapping Mic while a task is running stops the active task cleanly!
     if (busy) {
-      fetchAbortRef.current?.abort();
-      fetchAbortRef.current = null;
-      setBusy(false);
-      fetch('/api/graph/stop', { method: 'POST' }).catch(() => {});
+      await stopActive();
+      return;
     }
 
     abortedRef.current = false;
@@ -552,18 +560,18 @@ export const CopilotStage: React.FC<Props> = ({
               recording
                 ? 'Finish & Run'
                 : busy
-                ? 'Speak new command (barge-in)'
+                ? 'Stop active task'
                 : voiceMode === 'instant'
                 ? 'Speak (Instant)'
                 : 'Speak (Offline Whisper)'
             }
             className={`inline-flex items-center justify-center rounded-xl p-2.5 transition shrink-0 ${
-              recording
+              recording || busy
                 ? 'bg-red-600 text-white animate-pulse'
                 : 'bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200'
             }`}
           >
-            {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            {recording ? <MicOff className="w-4 h-4" /> : busy ? <Square className="w-4 h-4 fill-white" /> : <Mic className="w-4 h-4" />}
           </button>
 
           <input
@@ -646,7 +654,7 @@ export const CopilotStage: React.FC<Props> = ({
       {busy && (
         <div className="max-w-2xl mx-auto rounded-2xl border border-red-500/25 bg-[#101014] p-4 flex items-center gap-3 text-xs text-zinc-300">
           <Loader2 className="w-4 h-4 text-red-400 animate-spin shrink-0" />
-          <span>Running locally via Step-Graph / Attention + Laya S1 + qwen3:4b...</span>
+          <span>Running locally via Step-Graph / Attention + Laya S1 + qwen2.5:3b...</span>
         </div>
       )}
 
@@ -717,7 +725,7 @@ export const CopilotStage: React.FC<Props> = ({
                 risk: {trace.risk_tier}
               </span>
               <span className="rounded bg-[#18181d] border border-white/[0.07] px-2 py-0.5">
-                {provider || (trace.escalated_to_system2 ? 'qwen3:4b' : 'fast-path')}
+                {provider || (trace.escalated_to_system2 ? 'qwen2.5:3b' : 'fast-path')}
               </span>
               {cacheRef && (
                 <span className="rounded bg-red-950/40 border border-red-500/30 px-2 py-0.5 text-red-200">
@@ -725,7 +733,7 @@ export const CopilotStage: React.FC<Props> = ({
                 </span>
               )}
               <span className="rounded bg-[#18181d] border border-white/[0.07] px-2 py-0.5">
-                {trace.latency_ms} ms
+                {trace.total_latency_ms ?? trace.latency_ms} ms
               </span>
             </div>
           )}

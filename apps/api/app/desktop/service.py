@@ -48,6 +48,9 @@ class NexusDesktopService:
         self.vault = vault
         self.settings = settings
         self.rust_policy_bin = locate_rust_policy_binary(settings.nexus_policy_bin)
+        from app.desktop.policy import get_rust_desktop_client
+
+        self.rust_desktop = get_rust_desktop_client()
         self.live_input_enabled = False  # Starts in preview mode with input disabled (PDF Item 16)
         self.emergency_stopped = False
         self.active_run_id: Optional[int] = None
@@ -89,7 +92,12 @@ class NexusDesktopService:
             "storage_status": "ready",
             "storage_retention_days": self.settings.nexus_artifact_retention_days,
             "emergency_stop_status": "armed" if not self.emergency_stopped else "TRIGGERED",
-            "policy_engine": "rust_nexus_policy" if self.rust_policy_bin else "python_contract_mirror",
+            "policy_engine": (
+                "rust_nexus_desktop"
+                if getattr(self, "rust_desktop", None) and self.rust_desktop.available
+                else ("rust_nexus_policy" if self.rust_policy_bin else "python_contract_mirror")
+            ),
+            "execution_epoch": self.rust_desktop.epoch if getattr(self, "rust_desktop", None) else 0,
             "limits": {
                 "max_steps": self.settings.nexus_desktop_max_steps,
                 "max_unchanged_frames": self.settings.nexus_desktop_max_unchanged,
@@ -110,14 +118,15 @@ class NexusDesktopService:
         return self.permissions_status()
 
     def emergency_stop(self, reason: str = "user_stop") -> Dict[str, Any]:
-        """Cancel pending work, disarm live input, clear pending approval binding."""
+        """Cancel pending work, atomically revoke Rust ExecutionEpoch, disarm live input, clear pending binding."""
         self.emergency_stopped = True
         self.live_input_enabled = False
         self._pending_binding = None
+        new_epoch = self.rust_desktop.revoke_epoch() if getattr(self, "rust_desktop", None) else None
         stopped_run_id = self.active_run_id
         self.active_run_id = None
-        self.vault.append_audit("desktop_emergency_stop", {"reason": reason, "run_id": stopped_run_id})
-        return {"stopped": True, "reason": reason, "stopped_run_id": stopped_run_id}
+        self.vault.append_audit("desktop_emergency_stop", {"reason": reason, "run_id": stopped_run_id, "epoch": new_epoch})
+        return {"stopped": True, "reason": reason, "stopped_run_id": stopped_run_id, "epoch": new_epoch}
 
     def reset_practice(self) -> Dict[str, Any]:
         self.practice_state = {

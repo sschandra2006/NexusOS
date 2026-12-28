@@ -215,7 +215,7 @@ export const LocalSettingsPage: React.FC = () => {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div className="rounded-xl bg-[#09090b] border border-white/[0.06] p-3">
             <div className="text-zinc-500">System 2 Model</div>
-            <div className="text-white font-mono mt-0.5">{models?.local?.active_text_model || 'qwen3:4b'}</div>
+            <div className="text-white font-mono mt-0.5">{models?.local?.active_text_model || 'qwen2.5:3b'}</div>
           </div>
           <div className="rounded-xl bg-[#09090b] border border-white/[0.06] p-3">
             <div className="text-zinc-500">Ollama (Lazy)</div>
@@ -258,28 +258,16 @@ export const LocalSettingsPage: React.FC = () => {
             <Volume2 className="w-3.5 h-3.5 text-red-400" /> Test Speech
           </button>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div className="rounded-xl bg-[#09090b] border border-white/[0.06] p-3">
-            <div className="text-zinc-500">Offline STT</div>
+            <div className="text-zinc-500">Offline STT (English-only)</div>
             <div className="text-white font-mono text-[11px] mt-0.5">{voice?.stt_engine || 'checking...'}</div>
           </div>
           <div className="rounded-xl bg-[#09090b] border border-white/[0.06] p-3">
             <div className="text-zinc-500">TTS Engine</div>
             <div className="text-white font-mono text-[11px] mt-0.5">{voice?.active_tts_engine || 'checking...'}</div>
           </div>
-          <div className="rounded-xl bg-[#09090b] border border-white/[0.06] p-3">
-            <div className="text-zinc-500">F5-TTS Weights</div>
-            <div className="text-white mt-0.5">{voice?.f5_tts_cached ? 'Cached locally' : 'Not cached'}</div>
-          </div>
         </div>
-        {voice?.ref_voice_exists && (
-          <div className="rounded-xl bg-[#09090b] border border-white/[0.06] p-3 space-y-2">
-            <div className="text-xs text-zinc-300">
-              Your private reference sample (<span className="font-mono text-zinc-400">personal/voice/nexus_ref.wav</span> · {Math.round((voice.ref_voice_bytes || 0) / 1024)} KB, gitignored):
-            </div>
-            <audio controls src="/api/voice/reference" className="w-full h-9" />
-          </div>
-        )}
         <p className="text-[11px] text-zinc-500">{voice?.note}</p>
       </section>
 

@@ -8,13 +8,15 @@ NEXUS Always-On-Top Native Floating Controller Pill (Above ALL Windows Apps).
   transcribes via local CPU faster-whisper -> executes via /api/settings/local-command.
 - [Dashboard]: Opens NEXUS Dashboard (Credentials, Chat History, Hardware/VRAM, Mobile Relay)
   in a clean app window WITHOUT loading heavy GPU models.
-- [Close]: Full master shutdown — unloads Whisper + Ollama VRAM, stops FastAPI + Ollama,
-  releases Job Object, and closes NEXUS completely.
+- [Close]: Hides the floating mic pill and unloads idle models while keeping Alt+Space active.
+  (Right-click menu → Quit NEXUS Completely performs full master shutdown.)
 """
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
+import http.client
 import io
 import json
 import shutil
@@ -29,8 +31,26 @@ from typing import Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POS_FILE = REPO_ROOT / "personal" / "voice" / "mic_pos.json"
+MIC_DEVICE_FILE = REPO_ROOT / "personal" / "voice" / "mic_device.json"
+VOICE_LOG_FILE = REPO_ROOT / "personal" / "logs" / "voice.log"
 API_BASE = "http://127.0.0.1:8000"
 QUIT_EVENT_NAME = "Local\\NEXUS_Desktop_Quit"
+
+
+def _log_voice(event: str, **fields) -> None:
+    if (os.environ.get("NEXUS_VOICE_LOG") or "").strip().lower() not in {"1", "true", "yes"}:
+        return
+    try:
+        VOICE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        # Keep log bounded (~512 KB) without external dependencies.
+        if VOICE_LOG_FILE.exists() and VOICE_LOG_FILE.stat().st_size > 512 * 1024:
+            lines = VOICE_LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+            VOICE_LOG_FILE.write_text("\n".join(lines[-400:]) + "\n", encoding="utf-8")
+        entry = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "src": "floating_mic", "event": event, **fields}
+        with VOICE_LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 GWL_EXSTYLE = -20
 WS_EX_TOPMOST = 0x00000008
@@ -65,6 +85,182 @@ def _save_pos(x: int, y: int) -> None:
         pass
 
 
+def _load_mic_device() -> Optional[dict]:
+    try:
+        if MIC_DEVICE_FILE.exists():
+            data = json.loads(MIC_DEVICE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and (data.get("name") or data.get("index") is not None):
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def _save_mic_device(index: Optional[int], name: str = "", hostapi: str = "") -> None:
+    try:
+        MIC_DEVICE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if index is None and not name:
+            if MIC_DEVICE_FILE.exists():
+                MIC_DEVICE_FILE.unlink()
+            return
+        MIC_DEVICE_FILE.write_text(
+            json.dumps({"index": index, "name": name, "hostapi": hostapi}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _list_input_devices() -> list:
+    import sounddevice as sd  # type: ignore
+
+    devices = []
+    for idx, d in enumerate(sd.query_devices()):
+        max_ch = int(d.get("max_input_channels") or 0)
+        if max_ch <= 0:
+            continue
+        try:
+            ha_name = str(sd.query_hostapis(int(d["hostapi"]))["name"])
+        except Exception:
+            ha_name = ""
+        devices.append(
+            {
+                "index": idx,
+                "name": str(d.get("name") or f"Input {idx}").strip(),
+                "hostapi": ha_name,
+                "channels": max_ch,
+                "samplerate": int(round(float(d.get("default_samplerate") or 16000))),
+            }
+        )
+    return devices
+
+
+def _pick_input_device(saved: Optional[dict] = None, devices: Optional[list] = None, default_idx: Optional[int] = None) -> Tuple[Optional[int], int, int, str]:
+    """
+    Pick the cleanest input device & native sample rate.
+    - Respects user-selected mic in personal/voice/mic_device.json (matching by name first so index shifts stay safe).
+    - Auto mode prefers Windows WASAPI matching the system default mic name (avoids MME resampling distortion).
+    """
+    if devices is None:
+        try:
+            devices = _list_input_devices()
+        except Exception:
+            return None, 16000, 1, "System Default"
+    if not devices:
+        return None, 16000, 1, "System Default"
+
+    if default_idx is None:
+        try:
+            import sounddevice as sd  # type: ignore
+
+            raw_def = sd.default.device[0]
+            default_idx = int(raw_def) if raw_def is not None and int(raw_def) >= 0 else None
+        except Exception:
+            default_idx = None
+
+    def _fmt(dev: dict) -> Tuple[int, int, int, str]:
+        sr = int(dev.get("samplerate") or 16000)
+        ch = 1 if int(dev.get("channels") or 1) >= 1 else 1
+        ha = f" ({dev['hostapi']})" if dev.get("hostapi") else ""
+        return int(dev["index"]), sr, ch, f"{dev['name']}{ha}"
+
+    if isinstance(saved, dict):
+        want_name = str(saved.get("name") or "").strip().lower()
+        want_ha = str(saved.get("hostapi") or "").strip().lower()
+        want_idx = saved.get("index")
+        if want_name:
+            exact = [d for d in devices if d["name"].lower() == want_name and (not want_ha or d["hostapi"].lower() == want_ha)]
+            if exact:
+                return _fmt(exact[0])
+            by_name = [d for d in devices if d["name"].lower() == want_name]
+            if by_name:
+                return _fmt(by_name[0])
+        if want_idx is not None:
+            by_idx = [d for d in devices if d["index"] == int(want_idx)]
+            if by_idx:
+                return _fmt(by_idx[0])
+
+    default_dev = next((d for d in devices if d["index"] == default_idx), None)
+    if default_dev is not None:
+        prefix = default_dev["name"].split("(")[0].strip().lower()[:18]
+        if default_dev["hostapi"].lower() != "windows wasapi" and prefix:
+            wasapi_match = [
+                d for d in devices
+                if d["hostapi"].lower() == "windows wasapi" and prefix in d["name"].lower()
+            ]
+            if wasapi_match:
+                return _fmt(wasapi_match[0])
+        return _fmt(default_dev)
+
+    wasapi_any = [d for d in devices if d["hostapi"].lower() == "windows wasapi"]
+    if wasapi_any:
+        return _fmt(wasapi_any[0])
+    return _fmt(devices[0])
+
+
+def _condition_audio_to_16k_pcm16(audio_arr, src_sr: int, target_sr: int = 16000) -> bytes:
+    """
+    Condition raw captured mic audio (any native rate/channel count) to clean 16 kHz mono PCM16:
+    1. Convert to float32 [-1, 1] and downmix to mono.
+    2. Remove DC offset and low-frequency rumble via fast vectorized moving-average high-pass.
+    3. Anti-alias boxcar smooth before downsampling + linear resample to 16 kHz via np.interp.
+    4. Safe RMS/peak gain normalization (clamped to prevent clipping).
+    """
+    import numpy as np  # type: ignore
+
+    arr = np.asarray(audio_arr)
+    if arr.size == 0:
+        return b""
+    if np.issubdtype(arr.dtype, np.integer):
+        scale = float(max(abs(np.iinfo(arr.dtype).min), np.iinfo(arr.dtype).max))
+        x = arr.astype(np.float32) / scale
+    else:
+        x = arr.astype(np.float32, copy=False)
+    if x.ndim == 2:
+        x = x.mean(axis=1)
+    elif x.ndim > 2:
+        x = x.reshape(x.shape[0], -1).mean(axis=1)
+
+    # Subtract DC mean + gentle moving-average high-pass (~71 Hz -3 dB) to kill laptop fan/AC rumble
+    x = x - float(np.mean(x))
+    win = max(1, int(round(src_sr / 160.0)))
+    if 1 < win < x.size // 4:
+        half = win // 2
+        pad_left = np.full(half, float(x[0]), dtype=np.float64)
+        pad_right = np.full(win - half, float(x[-1]), dtype=np.float64)
+        padded = np.concatenate([pad_left, x.astype(np.float64), pad_right])
+        pcs = np.cumsum(np.insert(padded, 0, 0.0))
+        low = (pcs[win : win + x.size] - pcs[: x.size]) / float(win)
+        x = x - low.astype(np.float32)
+
+    if src_sr != target_sr and src_sr > 0 and x.size > 1:
+        ratio = float(src_sr) / float(target_sr)
+        if ratio > 1.05:
+            # Band-limited Hamming-windowed sinc FIR low-pass before downsampling (prevents aliasing).
+            cutoff = 0.45 * (float(target_sr) / float(src_sr))  # cycles/sample relative to src_sr
+            taps = int(min(127, max(25, round(ratio * 16) * 2 + 1)))
+            n = np.arange(taps, dtype=np.float64) - (taps - 1) / 2.0
+            kernel = np.sinc(2.0 * cutoff * n) * np.hamming(taps)
+            kernel_sum = float(np.sum(kernel))
+            if kernel_sum > 0.0:
+                kernel /= kernel_sum
+            x = np.convolve(x, kernel.astype(np.float32), mode="same")
+        out_len = max(1, int(round(x.size * (float(target_sr) / float(src_sr)))))
+        t_src = np.linspace(0.0, 1.0, num=x.size, endpoint=False, dtype=np.float64)
+        t_dst = np.linspace(0.0, 1.0, num=out_len, endpoint=False, dtype=np.float64)
+        x = np.interp(t_dst, t_src, x).astype(np.float32)
+
+    rms = float(np.sqrt(np.mean(x ** 2)))
+    peak = float(np.max(np.abs(x)))
+    if rms > 0.008 and peak > 0.0:
+        # Cap boost at 4.0x so background noise during pauses isn't over-amplified.
+        gain = min(4.0, 0.10 / rms, 0.92 / peak)
+        if gain > 1.02 or gain < 0.98:
+            x = x * gain
+    x = np.clip(x, -1.0, 1.0)
+    return (x * 32767.0).astype(np.int16).tobytes()
+
+
 def _foreground_info() -> Tuple[Optional[int], str]:
     if sys.platform != "win32":
         return None, ""
@@ -81,21 +277,56 @@ def _foreground_info() -> Tuple[Optional[int], str]:
         return None, ""
 
 
-def _open_dashboard_window() -> None:
-    url = f"{API_BASE}/?view=dashboard"
-    candidates = [
-        shutil.which("msedge"),
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        shutil.which("chrome"),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    ]
-    for exe in candidates:
-        if exe and Path(exe).exists():
-            subprocess.Popen([exe, f"--app={url}", "--window-size=1220,820"])
+def _ensure_backend_running(timeout_sec: float = 12.0) -> None:
+    def _healthy() -> bool:
+        try:
+            with urllib.request.urlopen(f"{API_BASE}/api/health", timeout=0.9) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    if _healthy():
+        return
+    if sys.platform == "win32":
+        try:
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenEventW(EVENT_MODIFY_STATE, False, "Local\\NEXUS_Desktop_Ensure")
+            if h:
+                k32.SetEvent(h)
+                k32.CloseHandle(h)
+        except Exception:
+            pass
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if _healthy():
             return
-    import webbrowser
-    webbrowser.open(url)
+        time.sleep(0.25)
+
+
+def _open_dashboard_window() -> None:
+    """Open or focus the native NEXUS desktop app window (never a browser)."""
+    _ensure_backend_running(timeout_sec=10.0)
+    url = f"{API_BASE}/?view=dashboard"
+    win_script = REPO_ROOT / "apps" / "desktop" / "nexus_window.pyw"
+    pyw = REPO_ROOT / "apps" / "api" / ".venv" / "Scripts" / "pythonw.exe"
+    exe = str(pyw if pyw.exists() else sys.executable)
+    if win_script.exists():
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+            except Exception:
+                pass
+        subprocess.Popen(
+            [exe, str(win_script), url],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return
+    # Fallback only if nexus_window.pyw is missing
+    launcher = REPO_ROOT / "apps" / "desktop" / "nexus_app.pyw"
+    if launcher.exists():
+        subprocess.Popen([exe, str(launcher)], cwd=str(REPO_ROOT))
 
 
 def _unload_models() -> None:
@@ -126,40 +357,183 @@ def _trigger_full_shutdown() -> None:
             pass
 
 
-def _record_until_silence(stop_event: threading.Event, sr: int = 16000) -> bytes:
+def _warmup_whisper() -> None:
+    try:
+        req = urllib.request.Request(f"{API_BASE}/api/voice/warmup", method="POST")
+        with urllib.request.urlopen(req, timeout=2.0) as _:
+            pass
+    except Exception:
+        pass
+
+
+def _stop_active_tasks() -> None:
+    """Ask backend to immediately stop any running Step-Graph worker and desktop automation."""
+    for path in ("/api/graph/stop", "/api/desktop/stop"):
+        try:
+            req = urllib.request.Request(f"{API_BASE}{path}", method="POST")
+            with urllib.request.urlopen(req, timeout=3.0) as _:
+                pass
+        except Exception:
+            pass
+
+
+def _record_until_silence(
+    stop_event: threading.Event,
+    sr: int = 16000,
+    on_level=None,
+    device_pref: Optional[dict] = None,
+) -> bytes:
     import numpy as np  # type: ignore
     import sounddevice as sd  # type: ignore
 
-    frames = []
-    block_size = 1600  # 100 ms blocks
-    saw_speech = False
-    last_speech = time.monotonic()
-    started = time.monotonic()
+    if device_pref is None:
+        device_pref = _load_mic_device()
+    dev_idx, native_sr, cap_ch, _dev_label = _pick_input_device(device_pref)
 
-    with sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=block_size) as stream:
-        while not stop_event.is_set():
-            data, _ = stream.read(block_size)
-            frames.append(data.copy())
-            rms = float(np.sqrt(np.mean(data.astype(np.float32) ** 2))) / 32768.0
-            now = time.monotonic()
-            if rms > 0.014:
-                saw_speech = True
-                last_speech = now
-            elif saw_speech and (now - last_speech) > 2.2:
-                break
-            elif not saw_speech and (now - started) > 9.0:
-                break
+    def _capture(use_device: Optional[int], use_sr: int, use_ch: int):
+        frames = []
+        pre_roll: deque = deque(maxlen=5)  # 500 ms pre-roll prevents clipping the first word ("Open...")
+        block_size = max(160, int(round(use_sr * 0.1)))  # 100 ms blocks
+        saw_speech = False
+        last_speech = time.monotonic()
+        started = time.monotonic()
+        noise_samples: list[float] = []
+        base_thresh = 0.010
+        speech_thresh = base_thresh
+
+        stream_kwargs = {
+            "samplerate": use_sr,
+            "channels": use_ch,
+            "dtype": "int16",
+            "blocksize": block_size,
+        }
+        if use_device is not None:
+            stream_kwargs["device"] = use_device
+
+        with sd.InputStream(**stream_kwargs) as stream:
+            while not stop_event.is_set():
+                data, _ = stream.read(block_size)
+                chunk = data.copy()
+                f32 = chunk.astype(np.float32) / 32768.0
+                if f32.ndim == 2:
+                    mono = f32.mean(axis=1)
+                else:
+                    mono = f32
+                mono = mono - float(np.mean(mono))
+                rms = float(np.sqrt(np.mean(mono ** 2)))
+                if not saw_speech:
+                    # Adapt threshold from early ambient blocks so fan/room hum doesn't trigger prematurely.
+                    if len(noise_samples) < 3:
+                        noise_samples.append(rms)
+                        ambient = sorted(noise_samples)[len(noise_samples) // 2]
+                        speech_thresh = max(base_thresh, min(0.035, ambient * 2.5))
+                    else:
+                        ambient = min(sorted(noise_samples)[len(noise_samples) // 2], rms)
+                        noise_samples.append(rms)
+                        if len(noise_samples) > 12:
+                            noise_samples.pop(0)
+                        speech_thresh = max(base_thresh, min(0.035, ambient * 2.5))
+                if on_level is not None:
+                    try:
+                        # Scale typical laptop speech (0.005..0.08 RMS) nicely onto 0.0..1.0 meter
+                        on_level(min(1.0, rms / 0.06), saw_speech)
+                    except Exception:
+                        pass
+                now = time.monotonic()
+                if not saw_speech:
+                    pre_roll.append(chunk)
+                    if rms > speech_thresh:
+                        saw_speech = True
+                        frames.extend(pre_roll)
+                        pre_roll.clear()
+                        last_speech = now
+                    elif (now - started) > 9.0:
+                        break
+                else:
+                    frames.append(chunk)
+                    if rms > speech_thresh:
+                        last_speech = now
+                    elif (now - last_speech) > 1.4:
+                        break
+        return frames, saw_speech, speech_thresh
+
+    actual_sr = native_sr
+    used_label = _dev_label
+    try:
+        frames, saw_speech, final_thresh = _capture(dev_idx, native_sr, cap_ch)
+    except Exception as cap_exc:
+        # Fallback cleanly to system default if WASAPI or selected mic rejects the stream config
+        actual_sr = int(sd.query_devices(kind="input").get("default_samplerate") or 16000)
+        used_label = f"fallback_default ({cap_exc})"
+        frames, saw_speech, final_thresh = _capture(None, actual_sr, 1)
 
     if not frames or not saw_speech:
+        _log_voice("capture_empty", device=used_label, sr=actual_sr, thresh=round(final_thresh, 4))
         return b""
-    pcm = np.concatenate(frames, axis=0)
+    pcm_raw = np.concatenate(frames, axis=0)
+    raw_f = pcm_raw.astype(np.float32) / 32768.0
+    raw_rms = float(np.sqrt(np.mean(raw_f ** 2)))
+    pcm_16k = _condition_audio_to_16k_pcm16(pcm_raw, src_sr=actual_sr, target_sr=sr)
+    if not pcm_16k:
+        return b""
+    cond_f = np.frombuffer(pcm_16k, dtype=np.int16).astype(np.float32) / 32768.0
+    _log_voice(
+        "capture_ok",
+        device=used_label,
+        src_sr=actual_sr,
+        dur_s=round(cond_f.size / float(sr), 2),
+        thresh=round(final_thresh, 4),
+        raw_rms=round(raw_rms, 4),
+        cond_rms=round(float(np.sqrt(np.mean(cond_f ** 2))), 4),
+        cond_peak=round(float(np.max(np.abs(cond_f))), 4),
+    )
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sr)
-        wf.writeframes(pcm.tobytes())
+        wf.writeframes(pcm_16k)
     return buf.getvalue()
+
+
+_ACTIVE_CONN_LOCK = threading.Lock()
+_ACTIVE_CONN: dict = {"conn": None}
+
+
+def _abort_active_http() -> None:
+    with _ACTIVE_CONN_LOCK:
+        conn = _ACTIVE_CONN.get("conn")
+        _ACTIVE_CONN["conn"] = None
+    if conn is not None:
+        try:
+            sock = getattr(conn, "sock", None)
+            if sock is not None:
+                sock.close()
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _http_post_json_or_raw(path: str, body: bytes, content_type: str, timeout: float) -> dict:
+    conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=timeout)
+    with _ACTIVE_CONN_LOCK:
+        _ACTIVE_CONN["conn"] = conn
+    try:
+        conn.request("POST", path, body=body, headers={"Content-Type": content_type})
+        resp = conn.getresponse()
+        raw = resp.read()
+        return json.loads(raw.decode("utf-8"))
+    finally:
+        with _ACTIVE_CONN_LOCK:
+            if _ACTIVE_CONN.get("conn") is conn:
+                _ACTIVE_CONN["conn"] = None
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def _post_multipart_wav(wav_bytes: bytes) -> dict:
@@ -169,14 +543,12 @@ def _post_multipart_wav(wav_bytes: bytes) -> dict:
         f'Content-Disposition: form-data; name="file"; filename="mic.wav"\r\n'
         f"Content-Type: audio/wav\r\n\r\n"
     ).encode("utf-8") + wav_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
-    req = urllib.request.Request(
-        f"{API_BASE}/api/voice/transcribe",
-        data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
+    return _http_post_json_or_raw(
+        "/api/voice/transcribe",
+        body,
+        f"multipart/form-data; boundary={boundary}",
+        timeout=45.0,
     )
-    with urllib.request.urlopen(req, timeout=45) as r:
-        return json.loads(r.read().decode("utf-8"))
 
 
 def _post_command(cmd: str, hwnd: Optional[int], title: str) -> dict:
@@ -187,14 +559,12 @@ def _post_command(cmd: str, hwnd: Optional[int], title: str) -> dict:
         "active_hwnd": hwnd,
         "active_title": title,
     }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{API_BASE}/api/settings/local-command",
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
+    return _http_post_json_or_raw(
+        "/api/settings/local-command",
+        data,
+        "application/json",
+        timeout=65.0,
     )
-    with urllib.request.urlopen(req, timeout=65) as r:
-        return json.loads(r.read().decode("utf-8"))
 
 
 def main() -> None:
@@ -221,6 +591,7 @@ def main() -> None:
         "mic_y": y0,
         "collapse_after": None,
         "hover_target": "",
+        "level": 0.0,
     }
 
     canvas = tk.Canvas(root, width=MIC_SIZE, height=MIC_SIZE, bg=chroma, highlightthickness=0, cursor="hand2")
@@ -286,18 +657,30 @@ def main() -> None:
             canvas.create_line(cx - 5, cy - 5, cx + 5, cy + 5, fill="#fecaca", width=2.2)
             canvas.create_line(cx + 5, cy - 5, cx - 5, cy + 5, fill="#fecaca", width=2.2)
 
-        # Primary Mic button
+        # Primary Mic button (shows live RMS ring while listening, Stop square glyph while running)
         mx1, my1, mx2, my2 = regions["mic"]
-        ring = "#dc2626" if state == "listening" else ("#f59e0b" if state == "thinking" else "#52525b")
-        fill = "#7f1d1d" if state == "listening" else "#111115"
-        canvas.create_oval(mx1 + 3, my1 + 3, mx2 - 3, my2 - 3, fill=fill, outline=ring, width=2.5)
+        ring = "#dc2626" if state == "listening" else ("#ef4444" if state == "thinking" else "#52525b")
+        fill = "#7f1d1d" if state in {"listening", "thinking"} else "#111115"
+        ring_w = 2.5 + (3.0 * float(ui.get("level", 0.0))) if state == "listening" else 2.5
+        canvas.create_oval(mx1 + 3, my1 + 3, mx2 - 3, my2 - 3, fill=fill, outline=ring, width=ring_w)
+        if state == "listening":
+            lvl = max(0.0, min(1.0, float(ui.get("level", 0.0))))
+            if lvl > 0.04:
+                extent = int(round(360.0 * lvl))
+                canvas.create_arc(
+                    mx1 + 1, my1 + 1, mx2 - 1, my2 - 1,
+                    start=90, extent=-extent, style="arc", outline="#fca5a5", width=2.2,
+                )
         ox = mx1
-        canvas.create_rectangle(ox + 24, 15, ox + 34, 31, fill="#f4f4f5", outline="#f4f4f5")
-        canvas.create_oval(ox + 24, 13, ox + 34, 21, fill="#f4f4f5", outline="#f4f4f5")
-        canvas.create_oval(ox + 24, 25, ox + 34, 33, fill="#f4f4f5", outline="#f4f4f5")
-        canvas.create_arc(ox + 19, 21, ox + 39, 39, start=180, extent=180, style="arc", outline="#f4f4f5", width=2.2)
-        canvas.create_line(ox + 29, 39, ox + 29, 44, fill="#f4f4f5", width=2.2)
-        canvas.create_line(ox + 23, 44, ox + 35, 44, fill="#f4f4f5", width=2.2)
+        if state == "thinking":
+            canvas.create_rectangle(ox + 20, 20, ox + 38, 38, fill="#f4f4f5", outline="#fecaca", width=1.5)
+        else:
+            canvas.create_rectangle(ox + 24, 15, ox + 34, 31, fill="#f4f4f5", outline="#f4f4f5")
+            canvas.create_oval(ox + 24, 13, ox + 34, 21, fill="#f4f4f5", outline="#f4f4f5")
+            canvas.create_oval(ox + 24, 25, ox + 34, 33, fill="#f4f4f5", outline="#f4f4f5")
+            canvas.create_arc(ox + 19, 21, ox + 39, 39, start=180, extent=180, style="arc", outline="#f4f4f5", width=2.2)
+            canvas.create_line(ox + 29, 39, ox + 29, 44, fill="#f4f4f5", width=2.2)
+            canvas.create_line(ox + 23, 44, ox + 35, 44, fill="#f4f4f5", width=2.2)
 
     _apply_geometry()
     _draw()
@@ -359,6 +742,7 @@ def main() -> None:
             toast_after_id = root.after(ms, lambda: toast_win.withdraw() if toast_win else None)
 
     busy = {"on": False}
+    task_gen = {"id": 0}
     rec_stop = threading.Event()
     drag = {"moved": False, "sx": 0, "sy": 0, "mx": 0, "my": 0, "hit": ""}
 
@@ -382,8 +766,14 @@ def main() -> None:
         _apply_geometry()
         _draw()
 
+    last_warmup = {"ts": 0.0}
+
     def _on_enter(_ev) -> None:
         _set_expanded(True)
+        now = time.monotonic()
+        if now - last_warmup["ts"] > 45.0:
+            last_warmup["ts"] = now
+            threading.Thread(target=_warmup_whisper, daemon=True).start()
 
     def _on_leave(_ev) -> None:
         if ui["collapse_after"]:
@@ -401,26 +791,74 @@ def main() -> None:
             ui["hover_target"] = target
             _draw()
 
-    def _run_voice_cycle(target_hwnd: Optional[int], target_title: str) -> None:
+    def _level_meter_text(level: float, hearing: bool) -> str:
+        bars = 8
+        filled = max(0, min(bars, int(round(level * bars))))
+        meter = "#" * filled + "-" * (bars - filled)
+        tag = "Hearing speech" if hearing else "Listening..."
+        return f"{tag}  [{meter}]\n(pause or tap Mic to run)"
+
+    def _run_voice_cycle(target_hwnd: Optional[int], target_title: str, gen_id: int) -> None:
+        last_level_ui = {"ts": 0.0}
+
+        def _on_level(level: float, hearing: bool) -> None:
+            if gen_id != task_gen["id"] or ui["state"] != "listening":
+                return
+            now = time.monotonic()
+            if (now - last_level_ui["ts"]) < 0.09:
+                return
+            last_level_ui["ts"] = now
+            ui["level"] = float(level)
+            root.after(0, lambda lv=level, hr=hearing: (_draw(), _show_toast(_level_meter_text(lv, hr), ms=0)) if ui["state"] == "listening" and gen_id == task_gen["id"] else None)
+
         try:
             ui["state"] = "listening"
-            root.after(0, lambda: (_draw(), _show_toast("Listening... (pause to run)", ms=0)))
-            wav_bytes = _record_until_silence(rec_stop)
+            ui["level"] = 0.0
+            root.after(0, lambda: (_draw(), _show_toast(_level_meter_text(0.0, False), ms=0)))
+            wav_bytes = _record_until_silence(rec_stop, on_level=_on_level)
+            ui["level"] = 0.0
+            if gen_id != task_gen["id"]:
+                return
             if not wav_bytes:
                 ui["state"] = "idle"
                 root.after(0, lambda: (_draw(), _show_toast("No clear speech detected.", ms=2500)))
                 return
             ui["state"] = "thinking"
-            root.after(0, lambda: (_draw(), _show_toast("Transcribing...", ms=0)))
+            root.after(0, lambda: (_draw(), _show_toast("Transcribing... (tap Mic to stop)", ms=0)))
             stt = _post_multipart_wav(wav_bytes)
+            if gen_id != task_gen["id"]:
+                return
             text = (stt.get("text") or "").strip()
+            _log_voice(
+                "stt_result",
+                ok=bool(stt.get("ok")),
+                text=text,
+                confidence=stt.get("confidence"),
+                no_speech_prob=stt.get("no_speech_prob"),
+                low_confidence=bool(stt.get("low_confidence")),
+                engine=stt.get("engine"),
+                latency_ms=stt.get("latency_ms"),
+                note=stt.get("note", ""),
+            )
             if not stt.get("ok") or not text:
                 note = stt.get("note") or "Could not hear speech clearly."
                 ui["state"] = "idle"
                 root.after(0, lambda: (_draw(), _show_toast(note, ms=3400)))
                 return
-            root.after(0, lambda: _show_toast(f"Running: {text}", ms=0))
+            if stt.get("low_confidence"):
+                ui["state"] = "idle"
+                root.after(
+                    0,
+                    lambda: (
+                        _draw(),
+                        _show_toast(f"Heard (low confidence): '{text}' — please repeat clearly.", ms=4800),
+                    ),
+                )
+                return
+            root.after(0, lambda tx=text: _show_toast(f"Heard: \"{tx}\"\nRunning... (tap Mic to stop)", ms=0))
             res = _post_command(text, target_hwnd, target_title)
+            if gen_id != task_gen["id"]:
+                return
             reply = str(res.get("reply") or "").strip()
             if not reply:
                 reply = f"No action executed for '{text}'."
@@ -429,11 +867,24 @@ def main() -> None:
             ui["state"] = "idle"
             root.after(0, lambda: (_draw(), _show_toast(label, ms=5200)))
         except Exception as exc:
+            if gen_id != task_gen["id"]:
+                return
             ui["state"] = "idle"
+            ui["level"] = 0.0
             root.after(0, lambda: (_draw(), _show_toast(f"Error: {exc}", ms=4500)))
         finally:
-            busy["on"] = False
-            rec_stop.clear()
+            if gen_id == task_gen["id"]:
+                busy["on"] = False
+                ui["level"] = 0.0
+                rec_stop.clear()
+
+    def _do_hide_pill() -> None:
+        """Hide the floating mic pill and free VRAM while keeping Alt+Space active."""
+        _show_toast("Hiding mic — press Alt+Space anytime to reopen.", ms=0)
+        def _bg():
+            _unload_models()
+            root.after(150, root.destroy)
+        threading.Thread(target=_bg, daemon=True).start()
 
     def _do_close() -> None:
         _show_toast("Closing NEXUS & freeing VRAM...", ms=0)
@@ -472,21 +923,78 @@ def main() -> None:
             return
         hit = drag["hit"]
         if hit == "dash":
-            _open_dashboard_window()
+            threading.Thread(target=_open_dashboard_window, daemon=True).start()
             return
         if hit == "close":
-            _do_close()
+            _do_hide_pill()
             return
         if busy["on"]:
+            if ui["state"] == "listening":
+                rec_stop.set()
+                return
+            # Tap while executing/transcribing cancels the active HTTP socket & backend task immediately!
+            task_gen["id"] += 1
             rec_stop.set()
+            _abort_active_http()
+            busy["on"] = False
+            ui["state"] = "idle"
+            _draw()
+            _show_toast("Stopping active task...", ms=0)
+
+            def _stop_bg() -> None:
+                _stop_active_tasks()
+                root.after(0, lambda: _show_toast("Stopped. Tap Mic anytime.", ms=2400))
+
+            threading.Thread(target=_stop_bg, daemon=True).start()
             return
         target_hwnd, target_title = _foreground_info()
+        task_gen["id"] += 1
+        gen_id = task_gen["id"]
         busy["on"] = True
         rec_stop.clear()
-        threading.Thread(target=_run_voice_cycle, args=(target_hwnd, target_title), daemon=True).start()
+        threading.Thread(target=_run_voice_cycle, args=(target_hwnd, target_title, gen_id), daemon=True).start()
+
+    mic_menu = tk.Menu(root, tearoff=0, bg="#111115", fg="#f4f4f5", activebackground="#dc2626")
+
+    def _select_mic(idx: Optional[int], name: str = "", hostapi: str = "") -> None:
+        _save_mic_device(idx, name, hostapi)
+        label = "Auto (WASAPI preferred)" if idx is None and not name else f"{name} ({hostapi})"
+        _show_toast(f"Mic set to: {label}", ms=2800)
+
+    def _rebuild_mic_menu() -> None:
+        mic_menu.delete(0, "end")
+        saved = _load_mic_device()
+        is_auto = saved is None
+        mic_menu.add_command(
+            label=("✓ " if is_auto else "   ") + "Auto (WASAPI preferred)",
+            command=lambda: _select_mic(None, "", ""),
+        )
+        mic_menu.add_separator()
+        try:
+            devices = _list_input_devices()
+        except Exception:
+            mic_menu.add_command(label="(Unable to list audio devices)", state="disabled")
+            return
+        for d in devices:
+            selected = bool(
+                saved
+                and str(saved.get("name") or "").lower() == d["name"].lower()
+                and (not saved.get("hostapi") or str(saved.get("hostapi")).lower() == d["hostapi"].lower())
+            )
+            short_name = d["name"][:40]
+            label = f"{'✓ ' if selected else '   '}[{d['index']}] {short_name} — {d['hostapi']}, {d['samplerate']}Hz"
+            mic_menu.add_command(
+                label=label,
+                command=lambda dev=d: _select_mic(dev["index"], dev["name"], dev["hostapi"]),
+            )
+
+    def _popup_menu(ev) -> None:
+        _rebuild_mic_menu()
+        menu.tk_popup(ev.x_root, ev.y_root)
 
     menu = tk.Menu(root, tearoff=0, bg="#111115", fg="#f4f4f5", activebackground="#dc2626")
-    menu.add_command(label="Open Dashboard", command=_open_dashboard_window)
+    menu.add_command(label="Open Dashboard", command=lambda: threading.Thread(target=_open_dashboard_window, daemon=True).start())
+    menu.add_cascade(label="Microphone Input", menu=mic_menu)
     menu.add_command(label="Unload AI Models (Free RAM/VRAM)", command=_do_unload)
     menu.add_command(
         label="Reset Corner Position",
@@ -497,8 +1005,8 @@ def main() -> None:
         ),
     )
     menu.add_separator()
-    menu.add_command(label="Hide Mic Only", command=root.destroy)
-    menu.add_command(label="Close NEXUS (Stop All)", command=_do_close)
+    menu.add_command(label="Hide Mic (Keep Alt+Space)", command=_do_hide_pill)
+    menu.add_command(label="Quit NEXUS Completely", command=_do_close)
 
     canvas.bind("<Enter>", _on_enter)
     canvas.bind("<Leave>", _on_leave)
@@ -506,7 +1014,7 @@ def main() -> None:
     canvas.bind("<Button-1>", _on_press)
     canvas.bind("<B1-Motion>", _on_drag)
     canvas.bind("<ButtonRelease-1>", _on_release)
-    canvas.bind("<Button-3>", lambda ev: menu.tk_popup(ev.x_root, ev.y_root))
+    canvas.bind("<Button-3>", _popup_menu)
 
     root.mainloop()
 
