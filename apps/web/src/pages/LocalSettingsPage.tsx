@@ -19,9 +19,10 @@ export const LocalSettingsPage: React.FC = () => {
   const [showCloud, setShowCloud] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [msg, setMsg] = useState('');
+  const [setupInfo, setSetupInfo] = useState<any>(null);
 
   async function refresh() {
-    const [h, m, v, g, p, a, rl] = await Promise.all([
+    const [h, m, v, g, p, a, rl, st] = await Promise.all([
       fetch('/api/settings/hardware').then((r) => r.json()).catch(() => null),
       fetch('/api/settings/models').then((r) => r.json()).catch(() => null),
       fetch('/api/voice/status').then((r) => r.json()).catch(() => null),
@@ -29,6 +30,7 @@ export const LocalSettingsPage: React.FC = () => {
       fetch('/api/mobile/pair-info').then((r) => r.json()).catch(() => null),
       fetch('/api/accounts').then((r) => r.json()).catch(() => []),
       fetch('/api/mobile/relay/status').then((r) => r.json()).catch(() => null),
+      fetch('/api/settings/setup/status').then((r) => r.json()).catch(() => null),
     ]);
     setHw(h);
     setModels(m);
@@ -37,7 +39,16 @@ export const LocalSettingsPage: React.FC = () => {
     setPair(p);
     setAccounts(Array.isArray(a) ? a : []);
     setRelay(rl);
+    setSetupInfo(st);
     if (rl?.relay_url && !relayUrl) setRelayUrl(rl.relay_url);
+  }
+
+  async function runFirstRunDownload() {
+    setMsg('Downloading model into local NexusOS folder...');
+    const r = await fetch('/api/settings/setup/download-model', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    setMsg(r.ok ? `Ready! Downloaded ${d.ollama_tag || 'GGUF model'} locally.` : (d.detail || 'Download not configured yet.'));
+    refresh();
   }
 
   async function unloadAllModels() {
@@ -458,6 +469,34 @@ export const LocalSettingsPage: React.FC = () => {
           </button>
         </form>
       </section>
+
+      {/* First-Run Setup Wizard (auto-shows only on fresh installs with no local model yet) */}
+      {setupInfo?.needs_first_run_setup && (
+        <section className="rounded-2xl border border-amber-500/40 bg-amber-950/20 p-5 space-y-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-amber-100">First-Run Setup — Local Model Needed</h2>
+              <p className="text-[11px] text-amber-200/80 mt-0.5">
+                Detected: {setupInfo.hardware?.gpu_name || 'CPU-only'} ({setupInfo.hardware?.profile_tier}) · {setupInfo.hardware?.ram_gb || 0} GB RAM · Data: {setupInfo.data_dir}
+              </p>
+            </div>
+            {setupInfo.download_url_configured && (
+              <button
+                type="button"
+                onClick={runFirstRunDownload}
+                className="rounded-lg bg-red-600 hover:bg-red-500 px-3 py-1.5 text-xs font-medium text-white shrink-0"
+              >
+                Download & Setup Model
+              </button>
+            )}
+          </div>
+          {!setupInfo.download_url_configured && (
+            <p className="text-[11px] text-zinc-300">
+              Install Ollama and pull <code className="text-amber-200">{setupInfo.target_model}</code>, or set <code className="text-amber-200">NEXUS_MODEL_DOWNLOAD_URL</code> to your Hugging Face GGUF URL.
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Native 1-Click Local MCP Connectors (Add -> Permission -> Vault -> SHA-256 Pin) */}
       <McpConnectorsPanel />

@@ -3,7 +3,7 @@ from __future__ import annotations
 """
 Laya System 1 Decision Engine adapter for NEXUS.
 
-Supports two local, zero-cloud execution modes (both run on CPU so 0 MB of RTX 3050
+Supports two local, zero-cloud execution modes (both run on CPU so 0 MB of GPU
 4 GB VRAM is stolen from System 2 `qwen2.5:3b`):
 1. `laya_hf`: Real `laya` (`NandhaKishorM/laya`, Apache 2.0, ModernBERT-large ~421M)
    when installed and enabled via `NEXUS_ENABLE_LAYA=true`.
@@ -209,7 +209,7 @@ def _score_risk(low: str) -> Tuple[str, str]:
 class LayaDecisionEngine:
     """
     System 1 non-autoregressive decision engine.
-    Always runs locally on CPU so the full 4 GB RTX 3050 VRAM stays free for `qwen2.5:3b`.
+    Always runs locally on CPU so the laptop's GPU VRAM stays free for the main LLM.
     """
 
     def __init__(
@@ -232,7 +232,7 @@ class LayaDecisionEngine:
         try:
             import laya  # type: ignore
 
-            # Keep CPU-only to preserve RTX 3050 4 GB VRAM for System 2 qwen2.5:3b
+            # Keep CPU-only to preserve GPU VRAM for the main local model
             cls = getattr(laya, "Laya", None) or getattr(laya, "DecisionEngine", None)
             if cls is not None:
                 self._laya_model = cls(device="cpu")

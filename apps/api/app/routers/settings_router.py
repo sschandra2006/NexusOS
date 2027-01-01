@@ -304,3 +304,33 @@ def run_local_command(
         if key in res:
             out[key] = res[key]
     return out
+
+
+@router.get("/setup/status")
+def setup_status(container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
+    """Portable first-run hardware profile & local model readiness check."""
+    from app.core.first_run import get_setup_status
+
+    return get_setup_status(container.settings, container.vault.root)
+
+
+@router.post("/setup/download-model")
+def setup_download_model(container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
+    """Download the configured HTTPS GGUF model into <data_dir>/models/ and register with Ollama."""
+    from app.core.first_run import download_and_register_model
+
+    url = (container.settings.nexus_model_download_url or "").strip()
+    if not url:
+        raise HTTPException(
+            status_code=400,
+            detail="NEXUS_MODEL_DOWNLOAD_URL is not configured yet. Set it to your Hugging Face GGUF URL in settings/.env.",
+        )
+    res = download_and_register_model(
+        download_url=url,
+        dest_dir=container.vault.root / "models",
+        expected_sha256=(container.settings.nexus_model_sha256 or "").strip(),
+        ollama_tag=(container.settings.nexus_action_model or "nexus-action:latest").strip(),
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Model download failed."))
+    return res

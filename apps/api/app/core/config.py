@@ -1,18 +1,93 @@
 from __future__ import annotations
 
+import ctypes
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def find_repo_root() -> Path:
-    """Locate the NexusOS repository root directory."""
+    """Locate the NexusOS repository root directory (works in source & PyInstaller frozen builds)."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
     current = Path(__file__).resolve()
     for parent in current.parents:
         if (parent / "NEXUS_Project_Requirements.md").exists() or (parent / ".git").exists():
             return parent
     return Path.cwd()
+
+
+def default_data_dir() -> str:
+    """Use %LOCALAPPDATA%/NexusOS when packaged, or ./personal during local development."""
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return str(Path(base) / "NexusOS")
+    return "./personal"
+
+
+def detect_hardware_profile() -> Dict[str, Any]:
+    """Auto-detect system RAM and optional NVIDIA GPU VRAM to pick a safe portable profile."""
+    ram_gb = 0.0
+    if sys.platform == "win32":
+        try:
+            class _MEMSTAT(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            ms = _MEMSTAT()
+            ms.dwLength = ctypes.sizeof(ms)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                ram_gb = round(ms.ullTotalPhys / (1024 ** 3), 1)
+        except Exception:
+            pass
+
+    gpu_name = ""
+    gpu_vram_mib = 0
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            proc = subprocess.run(
+                [smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            line = (proc.stdout or "").strip().splitlines()[0] if proc.stdout else ""
+            if "," in line:
+                g_name, g_mem = line.rsplit(",", 1)
+                gpu_name = g_name.strip()
+                gpu_vram_mib = int(float(g_mem.strip()))
+        except Exception:
+            pass
+
+    if gpu_vram_mib >= 6000:
+        tier, num_ctx, max_vram, rec_model = "gpu_high", 4096, min(6144, gpu_vram_mib // 2), "nexus-action:1.5b-r5"
+    elif gpu_vram_mib >= 2000:
+        tier, num_ctx, max_vram, rec_model = "gpu_compact", 2048, max(1024, gpu_vram_mib // 2), "nexus-action:1.5b-r5"
+    else:
+        tier, num_ctx, max_vram, rec_model = "cpu_only", 2048, 0, "nexus-action:1.5b-r5"
+
+    return {
+        "ram_gb": ram_gb,
+        "gpu_name": gpu_name,
+        "gpu_vram_mib": gpu_vram_mib,
+        "profile_tier": tier,
+        "recommended_num_ctx": num_ctx,
+        "recommended_max_vram_mib": max_vram,
+        "recommended_model": rec_model,
+    }
 
 
 REPO_ROOT = find_repo_root()
@@ -43,7 +118,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    nexus_data_dir: str = "./personal"
+    nexus_data_dir: str = default_data_dir()
     nexus_llm_provider: str = "auto"
     nexus_strict_gemini: bool = False
     nexus_use_keyring: bool = True
@@ -97,7 +172,9 @@ class Settings(BaseSettings):
     ollama_num_ctx: int = 2048
     ollama_num_gpu: int = -1  # -1 = auto (1.5B fits ~1.2 GB VRAM); set e.g. 22 to cap 3B under ~1.6 GB VRAM
     ollama_keep_alive: str = "2m"
-    nexus_max_vram_mib: int = 2048  # Half of 4 GB RTX 3050 VRAM target budget
+    nexus_max_vram_mib: int = 2048  # Half-VRAM target budget (auto-scaled by detect_hardware_profile())
+    nexus_model_download_url: str = ""  # Optional Hugging Face GGUF URL for first-run setup
+    nexus_model_sha256: str = ""  # Optional expected SHA-256 for downloaded GGUF verification
 
     # Opt-in llama.cpp (`llama-server`, sm_86-tuned 4 GB VRAM backend; dormant unless NEXUS_LLM_PROVIDER=llamacpp)
     llamacpp_bin: str = ""

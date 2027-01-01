@@ -4,7 +4,7 @@ from __future__ import annotations
 CPU-only English-only Stage-1 Intent Router using cached `all-MiniLM-L6-v2` (`int8` ONNX).
 
 - Runs strictly on `CPUExecutionProvider` via `onnxruntime` (already in requirements.txt)
-  so **0 MB** of RTX 3050 VRAM is consumed.
+  so **0 MB** of GPU VRAM is consumed.
 - Lazy-loaded and safely returns `None` when the exported ONNX file is not present
   or when confidence/margin falls below thresholds (honest abstention -> Stage-2 LLM).
 """

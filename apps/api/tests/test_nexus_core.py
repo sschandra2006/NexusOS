@@ -144,7 +144,7 @@ def test_end_to_end_profile_resume_and_cross_platform_approval(client: TestClien
             "source_type": "project",
             "title": "Built NexusOS",
             "details": "Created a local-first personal AI manager for job search and account sharing.",
-            "url": "https://github.com/sschandra2006/NexusOS",
+            "url": "https://github.com/example/nexus",
             "platforms": ["linkedin", "github"],
         },
     )

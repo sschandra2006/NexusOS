@@ -131,7 +131,7 @@ def _read_json(path: Path | None) -> Dict | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Safely upload a NexusOS GGUF + adapter to Hugging Face.")
-    ap.add_argument("--repo-id", required=True, help="e.g. sschandra2006/nexus-action-1.5b-r5")
+    ap.add_argument("--repo-id", required=True, help="e.g. <hf-username>/nexus-action-1.5b-r5")
     ap.add_argument("--gguf", type=Path, required=True, help="Path to exported .gguf file")
     ap.add_argument("--adapter-dir", type=Path, default=None, help="Optional LoRA adapter directory")
     ap.add_argument("--train-summary", type=Path, default=None, help="Optional train_summary.json")

@@ -8,7 +8,7 @@
 //!   (`action_classifier`, `youtube_graph`, `desktop_action`).
 //! - **KV-prefix canonicalizer** ensuring static instructions always precede
 //!   dynamic per-turn state (maximizing prefix cache hits in `llama.cpp`/Ollama).
-//! - **4 GB RTX 3050 (sm_86) VRAM budget estimator** computing exact `q8_0` and
+//! - **Low-VRAM GPU budget estimator** computing exact `q8_0` and
 //!   asymmetric `q4_0 + q8_0` KV cache footprints before spawning inference.
 //! - **Monotonic `InferEpoch`** abort guard matching `nexus-desktop::ExecutionEpoch`.
 //!

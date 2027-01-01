@@ -129,12 +129,12 @@ def test_stdio_tool_pin_helpers_and_windows_uia_guardrails(tmp_path: Path):
 
 def test_portability_zero_hardcoded_personal_paths_and_fresh_boot(tmp_path: Path):
     drive_re = re.compile(r"(?i)\bF:\\|C:\\Users\\")
-    literal_forbidden = ("sschandra2006", "Orange-Xerox", "research-anything")
-    scan_roots = [REPO_ROOT / "apps" / "api" / "app", REPO_ROOT / "apps" / "desktop"]
+    literal_forbidden = ("sschandra2006", "Orange-Xerox", "research-anything", "RTX 3050", "12650H", "MSI Laptop")
+    scan_roots = [REPO_ROOT / "apps" / "api" / "app", REPO_ROOT / "apps" / "desktop", REPO_ROOT / "crates"]
     hits = []
     for root in scan_roots:
         for p in root.rglob("*"):
-            if p.suffix not in {".py", ".pyw"}:
+            if p.suffix not in {".py", ".pyw", ".rs", ".toml"}:
                 continue
             txt = p.read_text(encoding="utf-8", errors="ignore")
             if drive_re.search(txt):
@@ -142,6 +142,10 @@ def test_portability_zero_hardcoded_personal_paths_and_fresh_boot(tmp_path: Path
             for needle in literal_forbidden:
                 if needle in txt:
                     hits.append(f"{p.relative_to(REPO_ROOT)} contains '{needle}'")
+    env_ex = (REPO_ROOT / ".env.example").read_text(encoding="utf-8", errors="ignore")
+    for needle in literal_forbidden:
+        if needle in env_ex:
+            hits.append(f".env.example contains '{needle}'")
     assert hits == [], f"Hardcoded personal references found: {hits}"
 
     # Fresh empty NEXUS_DATA_DIR boots cleanly with 0 errors
@@ -150,5 +154,23 @@ def test_portability_zero_hardcoded_personal_paths_and_fresh_boot(tmp_path: Path
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/mcp/catalog").status_code == 200
         assert client.get("/api/workflows/registry").status_code == 200
+        st = client.get("/api/settings/setup/status")
+        assert st.status_code == 200
+        body = st.json()
+        assert body["hardware"]["profile_tier"] in {"gpu_high", "gpu_compact", "cpu_only"}
+        assert "data_dir" in body and "needs_first_run_setup" in body
     finally:
         app.dependency_overrides.clear()
+
+
+def test_first_run_hardware_profile_and_download_guard(tmp_path: Path):
+    from app.core.config import default_data_dir, detect_hardware_profile
+    from app.core.first_run import download_and_register_model
+
+    hw = detect_hardware_profile()
+    assert hw["recommended_num_ctx"] in {2048, 4096}
+    assert default_data_dir() in {"./personal"} or "NexusOS" in default_data_dir()
+    bad = download_and_register_model(download_url="http://insecure.example/m.gguf", dest_dir=tmp_path)
+    assert bad["ok"] is False and "https://" in bad["error"]
+    bad_ext = download_and_register_model(download_url="https://example.com/evil.exe", dest_dir=tmp_path)
+    assert bad_ext["ok"] is False and ".gguf" in bad_ext["error"]

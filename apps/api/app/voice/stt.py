@@ -2,7 +2,7 @@ from __future__ import annotations
 
 """
 Local Wispr-Flow-style Speech-to-Text for NEXUS.
-- Uses cached `Systran/faster-whisper-base` on CPU (int8) — 0 MB RTX 3050 VRAM.
+- Uses cached `Systran/faster-whisper-base` on CPU (int8) — 0 MB GPU VRAM.
 - Decodes audio via `ffmpeg` -> 16 kHz mono float32 PCM NumPy array instead of PyAV,
   completely eliminating the `faster-whisper 1.2.1` + `av 19.x` `metadata_errors` crash
   across .webm/opus, .wav, .mp4, .m4a, and .ogg recordings.
@@ -221,7 +221,7 @@ def resolve_active_stt_engine() -> str:
 
 
 def _whisper_cpu_threads() -> int:
-    """Cap CPU threads to P-core count (e.g. 6 on i7-12650H) to avoid E-core stragglers."""
+    """Cap CPU threads to performance-core budget to avoid E-core stragglers on hybrid CPUs."""
     raw = (os.environ.get("NEXUS_WHISPER_CPU_THREADS") or "").strip()
     if raw.isdigit():
         return max(1, min(16, int(raw)))

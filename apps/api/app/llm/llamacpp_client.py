@@ -3,7 +3,7 @@ from __future__ import annotations
 """
 Opt-in lazy-managed `llama.cpp` (`llama-server`) client for NEXUS.
 
-Engineered specifically around 4 GB VRAM budgets (RTX 3050 Laptop GPU, sm_86):
+Engineered specifically around low-VRAM laptop GPU budgets:
 - `-c 2048 -np 1 -fa on -b 512 -ub 256`
 - Asymmetric quantized KV cache: `--cache-type-k q4_0 --cache-type-v q8_0`
 - Prompt prefix caching & persistent slots: `cache_prompt: true`, `slot_id: 0`,
@@ -90,7 +90,7 @@ class LlamaCppClient:
         return host, port
 
     def build_launch_args(self) -> List[str]:
-        """Build 4 GB RTX 3050 (sm_86)-tuned `llama-server` command-line arguments."""
+        """Build low-VRAM GPU-tuned `llama-server` command-line arguments."""
         host, port = self._host_and_port()
         slot_dir = self._slot_save_dir()
         args = [

@@ -3,7 +3,7 @@ from __future__ import annotations
 """
 Attention-focused context routing & parallel option layout for NEXUS.
 
-Designed around 4 GB VRAM budgets (RTX 3050 Laptop GPU + qwen2.5:3b @ num_ctx=2048–4096):
+Designed around low-VRAM laptop GPU budgets (num_ctx=2048–4096):
 - Ranks context spans using scaled dot-product attention over TF-weighted n-gram vectors
   with optional recency decay so stale steps never drown out the active command.
 - Packs compact parallel option layouts ([CTX] / [Q] / [OPT_i]) mirroring Laya's

@@ -3,7 +3,7 @@ name = "nexus-infer"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "Pure-Rust GBNF grammar compiler, KV-prefix canonicalizer, 4 GB RTX 3050 VRAM budget checker, and ExecutionEpoch-bound inference control daemon for NexusOS."
+description = "Pure-Rust GBNF grammar compiler, KV-prefix canonicalizer, low-VRAM GPU budget checker, and ExecutionEpoch-bound inference control daemon for NexusOS."
 
 [features]
 default = []
