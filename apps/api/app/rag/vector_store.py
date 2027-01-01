@@ -48,20 +48,56 @@ class LocalVectorStore:
     """Lightweight persistent local retriever stored inside personal/db/vectors/."""
 
     def __init__(self, vectors_dir: Path) -> None:
+        import threading
+
         self.vectors_dir = vectors_dir.resolve()
         self.vectors_dir.mkdir(parents=True, exist_ok=True)
         self.index_path = self.vectors_dir / "knowledge_chunks.json"
+        self._lock = threading.Lock()
+        self._cache_mtime_ns: int = -1
+        self._cache_records: List[Dict[str, Any]] = []
+        self._cache_tokens: List[List[str]] = []
+        self._cache_df: Counter[str] = Counter()
         if not self.index_path.exists():
             self.index_path.write_text("[]", encoding="utf-8")
 
+    def _refresh_cache_unlocked(self) -> None:
+        try:
+            mtime_ns = self.index_path.stat().st_mtime_ns
+        except OSError:
+            self._cache_records = []
+            self._cache_tokens = []
+            self._cache_df = Counter()
+            self._cache_mtime_ns = -1
+            return
+        if mtime_ns == self._cache_mtime_ns:
+            return
+        records = json.loads(self.index_path.read_text(encoding="utf-8"))
+        tokens_list: List[List[str]] = []
+        df: Counter[str] = Counter()
+        for rec in records:
+            toks = tokenize(f"{rec.get('title', '')} {rec.get('text', '')}")
+            tokens_list.append(toks)
+            df.update(set(toks))
+        self._cache_records = records
+        self._cache_tokens = tokens_list
+        self._cache_df = df
+        self._cache_mtime_ns = mtime_ns
+
     def _load(self) -> List[Dict[str, Any]]:
-        return json.loads(self.index_path.read_text(encoding="utf-8"))
+        with self._lock:
+            self._refresh_cache_unlocked()
+            return list(self._cache_records)
 
     def _save(self, records: List[Dict[str, Any]]) -> None:
-        self.index_path.write_text(
-            json.dumps(records, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        import os
+
+        with self._lock:
+            tmp = self.index_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.index_path)
+            self._cache_mtime_ns = -1
+            self._refresh_cache_unlocked()
 
     def upsert_document(
         self,
@@ -96,9 +132,23 @@ class LocalVectorStore:
         return removed
 
     def search(self, query: str, top_k: int = 5, doc_type: str | None = None) -> List[Dict[str, Any]]:
-        records = self._load()
-        if doc_type:
-            records = [r for r in records if r.get("doc_type") == doc_type]
+        with self._lock:
+            self._refresh_cache_unlocked()
+            if doc_type:
+                pairs = [
+                    (rec, toks)
+                    for rec, toks in zip(self._cache_records, self._cache_tokens)
+                    if rec.get("doc_type") == doc_type
+                ]
+                records = [p[0] for p in pairs]
+                doc_tokens_list = [p[1] for p in pairs]
+                doc_freqs: Counter[str] = Counter()
+                for toks in doc_tokens_list:
+                    doc_freqs.update(set(toks))
+            else:
+                records = self._cache_records
+                doc_tokens_list = self._cache_tokens
+                doc_freqs = self._cache_df
         if not records:
             return []
 
@@ -108,13 +158,6 @@ class LocalVectorStore:
                 {**r, "score": 0.0}
                 for r in records[:top_k]
             ]
-
-        doc_freqs: Counter[str] = Counter()
-        doc_tokens_list: List[List[str]] = []
-        for rec in records:
-            toks = tokenize(f"{rec.get('title', '')} {rec.get('text', '')}")
-            doc_tokens_list.append(toks)
-            doc_freqs.update(set(toks))
 
         n_docs = len(records)
         q_counts = Counter(q_tokens)

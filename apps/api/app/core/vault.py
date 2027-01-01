@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
+import json
+import os
 from pathlib import Path
+import threading
 from typing import Any, Dict, List
 
 
@@ -79,6 +81,7 @@ class VaultManager:
 
     def __init__(self, vault_dir: Path) -> None:
         self.root = vault_dir.resolve()
+        self._lock = threading.Lock()
         self.ensure_layout()
 
     def ensure_layout(self) -> None:
@@ -125,7 +128,11 @@ class VaultManager:
     def write_json(self, relative_path: str, data: Any) -> Path:
         target = self.resolve_safe(relative_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        payload = json.dumps(data, indent=2, ensure_ascii=False)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        with self._lock:
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, target)
         return target
 
     @property
@@ -156,13 +163,22 @@ class VaultManager:
             "event_type": event_type,
             "detail": redact_dict(detail),
         }
-        with self.audit_log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        with self._lock:
+            with self.audit_log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     def read_audit_tail(self, limit: int = 50) -> List[Dict[str, Any]]:
         if not self.audit_log_path.exists():
             return []
-        lines = self.audit_log_path.read_text(encoding="utf-8").splitlines()
+        max_bytes = max(65536, limit * 1024)
+        with self.audit_log_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes), os.SEEK_SET)
+            raw = fh.read().decode("utf-8", errors="replace")
+        lines = raw.splitlines()
+        if size > max_bytes and lines:
+            lines = lines[1:]
         out: List[Dict[str, Any]] = []
         for line in reversed(lines[-limit:]):
             if line.strip():

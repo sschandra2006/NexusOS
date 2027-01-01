@@ -306,8 +306,18 @@ class JobSearchEngine:
         return out
 
     def import_from_url(self, url: str, role_title: str = "", company: str = "") -> Dict[str, Any]:
-        with httpx.Client(timeout=15.0, headers=_HEADERS, follow_redirects=True) as client:
-            resp = client.get(url)
+        from app.agent.obscura_fetcher import validate_public_http_url
+
+        cur_url = validate_public_http_url(url)
+        with httpx.Client(timeout=15.0, headers=_HEADERS, follow_redirects=False) as client:
+            resp = None
+            for _ in range(5):
+                resp = client.get(cur_url)
+                if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                    cur_url = validate_public_http_url(str(httpx.URL(cur_url).join(resp.headers["location"])))
+                    continue
+                break
+            assert resp is not None
             resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
         for tag in soup(["script", "style", "noscript"]):

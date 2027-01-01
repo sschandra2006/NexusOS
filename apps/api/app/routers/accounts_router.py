@@ -141,11 +141,8 @@ def connect_account(
         account_id = payload.account_id.strip() or (
             f"{plat}:{_safe_slug(payload.account_label)}" if payload.account_label else plat
         )
-        # Keep backward-compatible key when platform has no multi-account prefix
-        if account_id == plat or not payload.account_id:
-            cred_key = plat
-        else:
-            cred_key = account_id
+        # Keep backward-compatible key when platform has no explicit label/multi-account prefix
+        cred_key = account_id if account_id != plat else plat
 
         res = connector.connect(
             payload.account_label,
@@ -306,7 +303,10 @@ def panic_unfreeze_all(
     rows = list(session.exec(select(ConnectedAccount)).all())
     for row in rows:
         row.is_frozen = False
-        row.status = "connected" if row.last_sync_at else "disconnected"
+        if row.auth_tier == "manual_only":
+            row.status = "manual_only"
+        else:
+            row.status = "connected" if row.last_sync_at else "disconnected"
         session.add(row)
     session.commit()
     container.vault.append_audit("panic_unfreeze", {"unfrozen_accounts": len(rows)})

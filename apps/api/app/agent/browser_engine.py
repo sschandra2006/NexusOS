@@ -569,3 +569,97 @@ class BrowserEngine:
             return {"ok": True, "index": index, "url": self._last_url, "title": self._last_title}
 
         return self._with_page(_run)
+
+    def download_attachment(
+        self,
+        *,
+        click_selector: str = "",
+        dest_dir: str | Path,
+        allowed_extensions: Optional[List[str]] = None,
+        max_mb: float = 25.0,
+        timeout_ms: int = 15000,
+    ) -> Dict[str, Any]:
+        """Download an attachment into an isolated quarantine folder with extension & %PDF- checks."""
+        from app.core.hooks import ALLOWED_DOWNLOAD_EXTENSIONS, BLOCKED_EXTENSIONS, sha256_file
+
+        allow = {
+            (e.lower() if e.lower().startswith(".") else f".{e.lower()}")
+            for e in (allowed_extensions or [".pdf"])
+        }
+        if allow & BLOCKED_EXTENSIONS:
+            return {"ok": False, "blocked": True, "error": "Blocked dangerous extension requested."}
+        if not allow.issubset(ALLOWED_DOWNLOAD_EXTENSIONS):
+            return {"ok": False, "blocked": True, "error": "Extension outside download allowlist."}
+
+        dest = Path(dest_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+
+        def _run(_ctx, page):
+            if not click_selector:
+                return {"ok": False, "error": "click_selector is required for download_attachment."}
+            with page.expect_download(timeout=timeout_ms) as dl_info:
+                page.locator(click_selector).first.click(timeout=5000)
+            download = dl_info.value
+            suggested = Path(download.suggested_filename or "attachment.bin").name
+            ext = Path(suggested).suffix.lower()
+            if ext in BLOCKED_EXTENSIONS or ext not in allow:
+                try:
+                    download.cancel()
+                except Exception:
+                    pass
+                return {"ok": False, "blocked": True, "error": f"Rejected attachment extension '{ext}'."}
+            target = dest / f"{int(time.time())}_{suggested}"
+            download.save_as(str(target))
+            size = target.stat().st_size
+            if size == 0 or size > int(max_mb * 1024 * 1024):
+                target.unlink(missing_ok=True)
+                return {"ok": False, "blocked": True, "error": "Attachment empty or exceeds size limit."}
+            if ext == ".pdf":
+                with target.open("rb") as fh:
+                    if fh.read(5) != b"%PDF-":
+                        target.unlink(missing_ok=True)
+                        return {"ok": False, "blocked": True, "error": "Rejected fake PDF (invalid magic header)."}
+            return {
+                "ok": True,
+                "file_path": str(target),
+                "filename": target.name,
+                "bytes": size,
+                "sha256": sha256_file(target),
+            }
+
+        return self._with_page(_run)
+
+    def read_new_whatsapp_messages(self, seen_ids: Optional[set[str]] = None) -> Dict[str, Any]:
+        """Read-only WhatsApp Web DOM observer (never sends replies, never feeds message text to LLM)."""
+        seen = set(seen_ids or set())
+
+        def _run(_ctx, page):
+            if "web.whatsapp.com" not in (page.url or "").lower():
+                return {"ok": False, "status": "wrong_site", "error": "Active tab is not WhatsApp Web."}
+            # Pause cleanly on QR login screen
+            try:
+                if page.locator("canvas[aria-label*='Scan' i], div[data-ref]").count() > 0:
+                    return {"ok": False, "status": "waiting_login", "error": "Scan WhatsApp Web QR code manually to continue."}
+            except Exception:
+                pass
+
+            rows = page.locator("div[data-id]")
+            count = min(rows.count(), 40)
+            new_items: List[Dict[str, Any]] = []
+            for idx in range(count):
+                try:
+                    el = rows.nth(idx)
+                    msg_id = (el.get_attribute("data-id") or "").strip()
+                    if not msg_id or msg_id in seen:
+                        continue
+                    has_pdf = el.locator("span[title$='.pdf' i], a[href$='.pdf' i], div[title*='.pdf' i]").count() > 0
+                    new_items.append({
+                        "id": msg_id,
+                        "has_pdf": has_pdf,
+                        "selector": f"div[data-id='{msg_id}'] span[title$='.pdf' i]",
+                    })
+                except Exception:
+                    continue
+            return {"ok": True, "status": "watching", "new_messages": new_items}
+
+        return self._with_page(_run)

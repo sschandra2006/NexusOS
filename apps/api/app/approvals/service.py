@@ -12,6 +12,7 @@ from app.core.security import (
     compute_payload_hash,
     is_expired_iso,
     is_remote_approvable,
+    redact_dict,
 )
 from app.core.vault import VaultManager
 from app.models.db import ApprovalItem, ConnectedAccount, ShareItem, utc_now_iso
@@ -76,6 +77,35 @@ class ApprovalService:
         )
         return item
 
+    def _log_preference_pair(
+        self,
+        item: ApprovalItem,
+        decision: str,
+        draft_before: Dict[str, Any],
+        final_payload: Optional[Dict[str, Any]] = None,
+        channel: str = "local",
+    ) -> None:
+        """Append redacted (draft_before, final_edit) feedback pairs for weekly LoRA/DPO refresh."""
+        try:
+            pref_path = self.vault.root / "training" / "preferences.jsonl"
+            pref_path.parent.mkdir(parents=True, exist_ok=True)
+            row = {
+                "ts": utc_now_iso(),
+                "approval_id": item.id,
+                "action_type": item.action_type,
+                "target_platform": item.target_platform,
+                "risk_tier": item.risk_tier,
+                "decision": decision,
+                "channel": channel,
+                "summary": item.summary,
+                "draft_before": redact_dict(draft_before),
+                "final_edit": redact_dict(final_payload) if final_payload is not None else None,
+            }
+            with pref_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
     def decide(
         self,
         session: Session,
@@ -91,12 +121,15 @@ class ApprovalService:
             raise ValueError(f"Approval item {approval_id} is already '{item.status}'.")
 
         decision = decision.lower().strip()
+        original_payload = json.loads(item.payload_json or "{}")
         if decision in {"reject", "cancel"}:
             item.status = "rejected" if decision == "reject" else "cancelled"
             item.decided_at = utc_now_iso()
             session.add(item)
             session.commit()
             session.refresh(item)
+            if decision == "reject":
+                self._log_preference_pair(item, "rejected", original_payload, None, channel=channel)
             self._sync_share_item(session, item, status=item.status)
             self.vault.append_audit(
                 f"approval_{item.status}",
@@ -129,7 +162,8 @@ class ApprovalService:
             if acc and acc.is_frozen:
                 raise ValueError(f"Account '{item.account_id}' is frozen. Unfreeze before approving.")
 
-        payload = json.loads(item.payload_json)
+        payload = dict(original_payload)
+        was_edited = False
         if edited_payload is not None:
             if not isinstance(edited_payload, dict):
                 raise ValueError("Edited payload must be a JSON object.")
@@ -142,14 +176,45 @@ class ApprovalService:
                 item.payload_json = json.dumps(edited_payload, ensure_ascii=False)
                 item.payload_hash = new_hash
                 payload = edited_payload
+                was_edited = True
 
         if item.account_id and "account_id" not in payload:
             payload["account_id"] = item.account_id
 
-        connector = self.registry.get(item.target_platform)
-        result = connector.execute_approved_action(item.action_type, payload)
+        # Atomically claim pending row (persisting any edited payload) BEFORE calling external connector API (prevents TOCTOU double-execution)
+        from sqlalchemy import update
 
-        item.status = "executed"
+        claim_values: Dict[str, Any] = {"status": "executing", "decided_at": utc_now_iso()}
+        if was_edited:
+            claim_values["payload_json"] = item.payload_json
+            claim_values["payload_hash"] = item.payload_hash
+
+        claim_res = session.exec(
+            update(ApprovalItem)
+            .where(ApprovalItem.id == approval_id, ApprovalItem.status == "pending")
+            .values(**claim_values)
+        )
+        session.commit()
+        if (claim_res.rowcount or 0) == 0:
+            raise ValueError(f"Approval item {approval_id} is no longer pending.")
+        session.refresh(item)
+
+        connector = self.registry.get(item.target_platform)
+        try:
+            result = connector.execute_approved_action(item.action_type, payload)
+        except Exception as exc:
+            item.status = "failed"
+            item.result_json = json.dumps({"status": "error", "error": str(exc)[:300]}, ensure_ascii=False)
+            session.add(item)
+            session.commit()
+            raise
+
+        if was_edited:
+            self._log_preference_pair(item, "edited_approve", original_payload, payload, channel=channel)
+
+        res_status = str(result.get("status") or "").lower() if isinstance(result, dict) else ""
+        is_failed = isinstance(result, dict) and (result.get("ok") is False or res_status in {"error", "failed"})
+        item.status = "failed" if is_failed else "executed"
         item.decided_at = utc_now_iso()
         item.result_json = json.dumps(result, ensure_ascii=False)
         session.add(item)

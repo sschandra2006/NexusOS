@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from typing import Any, Dict, List
 from sqlmodel import Session
 
@@ -152,11 +153,24 @@ def execute_live_tool(
         return {"ok": True, "annotation": rec, "norm": {"x": x, "y": y, "w": w_norm, "h": h_norm, "kind": kind, "label": label}}
 
     if name == "desktop_act":
+        target_elevated = False
+        win_focused = True
+        if hwnd != "practice://window" and sys.platform == "win32":
+            try:
+                import ctypes
+                from app.desktop.capture import is_hwnd_elevated
+
+                target_elevated = bool(is_hwnd_elevated(int(hwnd)))
+                fg = int(ctypes.windll.user32.GetForegroundWindow())
+                win_focused = fg == int(hwnd)
+            except Exception:
+                target_elevated = False
+                win_focused = False
         verdict = verify_desktop_action(
             args,
             mode=mode,
-            target_is_elevated=False,
-            window_focused=True,
+            target_is_elevated=target_elevated,
+            window_focused=win_focused,
             rust_binary=container.desktop.rust_policy_bin,
         )
         if not verdict["allowed"]:
@@ -168,10 +182,10 @@ def execute_live_tool(
                 approval = container.approvals.enqueue(
                     session=session,
                     action_type="desktop_act",
-                    target_platform="desktop",
+                    target_platform="browser",
                     target_account=hwnd,
                     summary=f"{args.get('action')} → {args.get('target')}",
-                    payload=redact_dict(args),
+                    payload={**redact_dict(args), "requires_live_desktop_confirm": True},
                     source_refs=["live:gemini-4-live"],
                 )
             return {

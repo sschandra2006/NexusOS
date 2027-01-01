@@ -424,17 +424,11 @@ def transcribe_wispr_local(
 
     model_name = _resolve_whisper_model_name()
     engine_label = f"faster-whisper-{model_name}-cpu-int8"
+    has_faster_whisper = True
     try:
         import faster_whisper  # type: ignore  # noqa: F401
     except ImportError:
-        return {
-            "ok": False,
-            "raw_text": "",
-            "text": "",
-            "engine": "browser_web_speech_fallback",
-            "note": "faster-whisper is not installed yet. Browser speech recognition works as a fallback.",
-            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        }
+        has_faster_whisper = False
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(audio_bytes)
@@ -470,8 +464,32 @@ def transcribe_wispr_local(
 
         audio_np = _normalize_speech_audio(audio_np)
 
-        # Fast variable-length English-only ONNX STT (Parakeet / Moonshine) when installed & cached.
+        # Optional ultra-light TinyASR (`en`, INT4, ~35 MiB, 0 MiB VRAM) when explicitly selected or installed.
         requested_engine = (os.environ.get("NEXUS_STT_ENGINE") or "auto").strip().lower()
+        if requested_engine == "tinyasr":
+            from app.voice.stt_tinyasr import transcribe_tinyasr_english
+
+            tiny_res = transcribe_tinyasr_english(audio_np, num_threads=_whisper_cpu_threads())
+            if tiny_res is not None:
+                raw_t = str(tiny_res.get("text") or "").strip()
+                cleaned_t = clean_dictation_text(raw_t)
+                if cleaned_t and _is_english_latin_text(cleaned_t):
+                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return {
+                        "ok": True,
+                        "raw_text": raw_t,
+                        "text": cleaned_t,
+                        "language": "en",
+                        "confidence": 0.9,
+                        "no_speech_prob": 0.0,
+                        "low_confidence": False,
+                        "engine": tiny_res["engine"],
+                        "decoder": decoder_name,
+                        "cleanup": "wispr_local_cleanup",
+                        "latency_ms": latency_ms,
+                    }
+
+        # Fast variable-length English-only ONNX STT (Parakeet / Moonshine) when installed & cached.
         if requested_engine != "whisper":
             from app.voice.stt_onnx import transcribe_onnx_english
 
@@ -510,13 +528,23 @@ def transcribe_wispr_local(
                         "latency_ms": latency_ms,
                     }
 
+        if not has_faster_whisper:
+            return {
+                "ok": False,
+                "raw_text": "",
+                "text": "",
+                "engine": "browser_web_speech_fallback",
+                "note": "Neither ONNX STT nor faster-whisper is installed. Browser speech recognition works as a fallback.",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
         global _LAST_USED_AT
-        if _CACHED_MODEL is None:
-            with _MODEL_LOCK:
-                if _CACHED_MODEL is None:
-                    _CACHED_MODEL = _load_whisper_model(model_name)
-                    _CACHED_MODEL_NAME = model_name
-        _LAST_USED_AT = time.monotonic()
+        with _MODEL_LOCK:
+            if _CACHED_MODEL is None:
+                _CACHED_MODEL = _load_whisper_model(model_name)
+                _CACHED_MODEL_NAME = model_name
+            model_ref = _CACHED_MODEL
+            _LAST_USED_AT = time.monotonic()
         duration_sec = float(audio_np.size) / 16000.0
         # Only run Silero VAD on longer clips (>=4.0s) with generous padding so quieter trailing words aren't dropped.
         use_vad = duration_sec >= 4.0
@@ -536,9 +564,10 @@ def transcribe_wispr_local(
         }
         if use_vad:
             kwargs["vad_parameters"] = {"min_silence_duration_ms": 500, "speech_pad_ms": 400}
-        segments_iter, info = _CACHED_MODEL.transcribe(audio_np, **kwargs)
+        segments_iter, info = model_ref.transcribe(audio_np, **kwargs)
         segments = list(segments_iter)
-        _LAST_USED_AT = time.monotonic()
+        with _MODEL_LOCK:
+            _LAST_USED_AT = time.monotonic()
         kept_texts = []
         logprobs = []
         no_speech_probs = []

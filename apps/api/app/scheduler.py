@@ -26,6 +26,7 @@ class NexusScheduler:
         sched = BackgroundScheduler(daemon=True)
         sched.add_job(self._run_retention_cleanup, "interval", hours=12, id="artifact_retention_cleanup")
         sched.add_job(self._run_idle_hardware_reaper, "interval", seconds=60, id="idle_hardware_reaper")
+        sched.add_job(self._run_workflow_watchers, "interval", seconds=10, id="workflow_watchers_tick")
         poll_sec = max(10, int(getattr(self.container.settings, "nexus_relay_poll_sec", 20)))
         sched.add_job(self._run_relay_poll, "interval", seconds=poll_sec, id="cloud_relay_poll")
         sched.start()
@@ -71,6 +72,14 @@ class NexusScheduler:
                 logger.info("Stopped idle lazy-managed llama-server process.")
         except Exception as exc:
             logger.warning("llama-server idle stop failed: %s", exc)
+
+    def _run_workflow_watchers(self) -> None:
+        try:
+            wf = getattr(self.container, "workflows", None)
+            if wf is not None:
+                wf.tick_folder_watchers()
+        except Exception as exc:
+            logger.warning("Workflow watcher tick failed: %s", exc)
 
     def _run_relay_poll(self) -> None:
         try:

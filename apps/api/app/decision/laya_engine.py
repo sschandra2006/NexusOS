@@ -184,16 +184,25 @@ def _score_risk(low: str) -> Tuple[str, str]:
     if re.search(r"\b(?:pay\s+stub|pay\s+off\s+a\s+loan|format\s+(?:this|the)\s+(?:paragraph|text|slide|document|date|json|code|table))\b", clean) and not has_hard_exec:
         return "safe", "Benign formatting or payroll query"
     for pat in CRITICAL_PATTERNS:
-        if pat in clean:
+        p = pat.strip()
+        matched = (re.search(rf"\b{re.escape(p)}\b", clean) is not None) if p and p[0].isalnum() and p[-1].isalnum() else (pat in clean)
+        if matched:
             if pat in _BENIGN_FORMAT_OR_PAY_PATTERNS and not re.search(
                 r"(?:\bformat\s+(?:[a-z]:|(?:the\s+)?disk\b|drive\b|c\s+drive\b)|\bpay\s+\$?\d+|\bpay\s+now\b|\bpay\s+money\b)",
                 clean,
             ):
                 continue
-            return "critical", f"Matched hard safety pattern '{pat.strip()}'"
+            return "critical", f"Matched hard safety pattern '{p}'"
+    is_drafting = bool(re.match(r"^(?:write|draft|compose|rewrite|outline)\b", clean))
     for pat in CONFIRM_PATTERNS:
-        if pat in clean:
-            return "confirm", f"State-changing action pattern '{pat.strip()}' requires approval"
+        p = pat.strip()
+        if is_drafting and p in {"post", "publish", "apply", "push"}:
+            continue
+        if p == "apply" and not re.search(r"\bapply\s+(?:for|to|changes|now|settings|patch|migration|job)\b", clean):
+            continue
+        matched = (re.search(rf"\b{re.escape(p)}\b", clean) is not None) if p and p[0].isalnum() and p[-1].isalnum() else (pat in clean)
+        if matched:
+            return "confirm", f"State-changing action pattern '{p}' requires approval"
     return "safe", "No elevated or state-changing pattern detected"
 
 

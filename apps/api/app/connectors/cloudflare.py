@@ -52,6 +52,10 @@ class CloudflareConnector(PlatformConnector):
                         data = resp.json()
                         if not data.get("success"):
                             raise ValueError("Cloudflare token verification returned failure.")
+                    elif resp.status_code in {401, 403}:
+                        raise ValueError(f"Cloudflare token rejected (HTTP {resp.status_code}). Check token permissions.")
+                    else:
+                        raise ValueError(f"Cloudflare token verification failed (HTTP {resp.status_code}).")
             except ValueError:
                 raise
             except Exception:

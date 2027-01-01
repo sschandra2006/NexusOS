@@ -12,7 +12,7 @@ Purpose:
 
 from typing import Any, Dict, List, Optional
 
-from app.decision.attention import attention_scores
+from app.decision.attention import similarity_scores
 
 # Safe, non-destructive deterministic commands users say in many phrasings.
 GLOBAL_TASK_SEEDS: List[Dict[str, Any]] = [
@@ -146,7 +146,7 @@ def match_global_task_seed(command: str, min_score: float = 0.72) -> Optional[Di
             docs.append(ph)
             owners.append(seed)
 
-    scores = attention_scores(raw, docs)
+    scores = similarity_scores(raw, docs)
     best_idx = -1
     best_score = 0.0
     for idx, sc in enumerate(scores):
@@ -162,7 +162,6 @@ def match_global_task_seed(command: str, min_score: float = 0.72) -> Optional[Di
 def seed_global_playbooks(vector_store) -> int:
     """Idempotently upsert compact global task playbooks into LocalVectorStore."""
     try:
-        existing_stats = vector_store.stats()
         existing_chunks = vector_store._load() if hasattr(vector_store, "_load") else []
         existing_sources = {str(r.get("source_id") or "") for r in existing_chunks}
         added = 0

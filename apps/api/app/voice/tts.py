@@ -65,6 +65,29 @@ class LocalVoiceManager:
         if sys.platform != "win32":
             return None
 
+        # Fast path: in-process SAPI COM via pywin32 (avoids ~500 ms powershell.exe spawn per phrase)
+        try:
+            import pythoncom  # type: ignore
+            import win32com.client  # type: ignore
+
+            pythoncom.CoInitialize()
+            try:
+                stream = win32com.client.Dispatch("SAPI.SpFileStream")
+                stream.Open(str(out_wav), 3, False)
+                try:
+                    voice = win32com.client.Dispatch("SAPI.SpVoice")
+                    voice.Rate = 0
+                    voice.AudioOutputStream = stream
+                    voice.Speak(clean, 0)
+                finally:
+                    stream.Close()
+            finally:
+                pythoncom.CoUninitialize()
+            if out_wav.exists() and out_wav.stat().st_size > 100:
+                return out_wav
+        except Exception:
+            pass
+
         escaped = clean.replace("'", "''")
         ps_cmd = (
             "Add-Type -AssemblyName System.Speech; "

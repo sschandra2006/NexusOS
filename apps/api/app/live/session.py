@@ -158,7 +158,8 @@ class LiveCopilotSession:
         interval = 1.0 / fps
         while not self._closed and self._session is not None:
             try:
-                jpg, meta = capture_window_jpeg(
+                jpg, meta = await asyncio.to_thread(
+                    capture_window_jpeg,
                     self.hwnd,
                     practice_renderer=lambda: render_practice_window_image(
                         field_text=self.container.desktop.practice_state["field_text"],
@@ -200,7 +201,8 @@ class LiveCopilotSession:
                 if tc and getattr(tc, "function_calls", None):
                     responses = []
                     for fc in tc.function_calls:
-                        result = execute_live_tool(
+                        result = await asyncio.to_thread(
+                            execute_live_tool,
                             fc.name,
                             dict(fc.args or {}),
                             self.container,

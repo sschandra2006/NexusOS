@@ -12,11 +12,13 @@ Local Episodic Task Cache Memory for NEXUS (`personal/memory/task_cache.json`).
 
 import hashlib
 import json
+import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from app.decision.attention import attention_scores
+from app.decision.attention import similarity_scores
 from app.models.db import utc_now_iso
 
 _FORBIDDEN_PROVIDERS = frozenset({"policy_gate", "offline", "gemini_error", "gemini_unavailable"})
@@ -48,6 +50,8 @@ class TaskCache:
         self.mem_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.mem_dir / "task_cache.json"
         self.max_entries = max_entries
+        self._lock = threading.Lock()
+        self._hits_since_flush = 0
         self._entries: Dict[str, Dict[str, Any]] = {}
         self._load()
 
@@ -64,13 +68,17 @@ class TaskCache:
             self._entries = {}
 
     def _save(self) -> None:
-        items = sorted(
-            self._entries.values(),
-            key=lambda x: (x.get("last_used_at") or "", int(x.get("hit_count", 0))),
-            reverse=True,
-        )[: self.max_entries]
-        self._entries = {str(it["key"]): it for it in items}
-        self.path.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+        with self._lock:
+            items = sorted(
+                self._entries.values(),
+                key=lambda x: (x.get("last_used_at") or "", int(x.get("hit_count", 0))),
+                reverse=True,
+            )[: self.max_entries]
+            self._entries = {str(it["key"]): it for it in items}
+            self._hits_since_flush = 0
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.path)
 
     def _safe_to_cache(
         self,
@@ -107,24 +115,31 @@ class TaskCache:
 
     def lookup_exact(self, command: str) -> Optional[Dict[str, Any]]:
         key = _cache_key(command)
-        entry = self._entries.get(key)
-        if not entry or entry.get("status") != "valid":
-            return None
-        entry["hit_count"] = int(entry.get("hit_count", 0)) + 1
-        entry["last_used_at"] = utc_now_iso()
-        self._save()
-        return dict(entry)
+        should_flush = False
+        with self._lock:
+            entry = self._entries.get(key)
+            if not entry or entry.get("status") != "valid":
+                return None
+            entry["hit_count"] = int(entry.get("hit_count", 0)) + 1
+            entry["last_used_at"] = utc_now_iso()
+            self._hits_since_flush += 1
+            should_flush = self._hits_since_flush >= 10
+            out = dict(entry)
+        if should_flush:
+            self._save()
+        return out
 
-    def lookup_similar(self, command: str, top_k: int = 2, min_score: float = 0.55) -> List[Dict[str, Any]]:
-        valid = [e for e in self._entries.values() if e.get("status") == "valid"]
+    def lookup_similar(self, command: str, top_k: int = 2, min_score: float = 0.45) -> List[Dict[str, Any]]:
+        with self._lock:
+            valid = [dict(e) for e in self._entries.values() if e.get("status") == "valid"]
         if not valid or not (command or "").strip():
             return []
         docs = [str(e.get("normalized_command") or e.get("command") or "") for e in valid]
-        scores = attention_scores(command, docs)
+        scores = similarity_scores(command, docs)
         ranked = sorted(zip(valid, scores), key=lambda p: p[1], reverse=True)
         out: List[Dict[str, Any]] = []
         for e, sc in ranked[:top_k]:
-            if sc >= min_score or (len(valid) == 1 and any(w in docs[0] for w in _normalize_cmd(command).split() if len(w) > 3)):
+            if sc >= min_score:
                 out.append({**e, "score": round(float(sc), 4)})
         return out
 

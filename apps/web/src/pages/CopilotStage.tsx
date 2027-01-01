@@ -51,9 +51,9 @@ export const CopilotStage: React.FC<Props> = ({
   summonToken = 0,
 }) => {
   const [orbState, setOrbState] = useState<OrbState>('standby');
-  const [activeBrain, setActiveBrain] = useState('qwen2.5:3b · Local');
+  const [activeBrain, setActiveBrain] = useState('Local · Lazy Load');
   const [voiceMode, setVoiceMode] = useState<VoiceMode>(() =>
-    localStorage.getItem('nexus_voice_mode') === 'whisper' ? 'whisper' : 'instant'
+    localStorage.getItem('nexus_voice_mode') === 'instant' ? 'instant' : 'whisper'
   );
   const [pauseMs, setPauseMs] = useState<number>(() => {
     const saved = localStorage.getItem('nexus_voice_pause_ms');
@@ -83,16 +83,29 @@ export const CopilotStage: React.FC<Props> = ({
   const vadCtxRef = useRef<AudioContext | null>(null);
   const vadTimerRef = useRef<number | null>(null);
   const endpointTimerRef = useRef<number | null>(null);
+  const orbResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    fetch('/api/settings/models')
-      .then((r) => r.json())
-      .then((d) => {
-        const model = d?.local?.active_text_model || 'qwen2.5:3b';
-        const online = d?.local?.ollama_online;
-        setActiveBrain(online ? `${model} · Laya S1 (Local)` : 'Offline mode');
-      })
-      .catch(() => {});
+    Promise.all([
+      fetch('/api/settings/models').then((r) => r.json()).catch(() => ({})),
+      fetch('/api/settings/hardware').then((r) => r.json()).catch(() => ({})),
+    ]).then(([d, hw]) => {
+      const model = d?.local?.active_text_model || 'local LLM';
+      if (hw?.meshpool?.online) {
+        setActiveBrain(`MeshPool · ${hw.meshpool.model || 'Online'}`);
+      } else if (hw?.llamacpp?.online) {
+        setActiveBrain(`llama.cpp · Laya S1 (Local)`);
+      } else if (d?.local?.ollama_online) {
+        setActiveBrain(`${model} · Laya S1 (Local)`);
+      } else {
+        setActiveBrain(`${model} · Standby (0 MB VRAM)`);
+      }
+    });
+    return () => {
+      if (orbResetTimerRef.current !== null) {
+        window.clearTimeout(orbResetTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -155,6 +168,10 @@ export const CopilotStage: React.FC<Props> = ({
       }
       clearEndpointTimer();
       fetchAbortRef.current?.abort();
+      if (orbResetTimerRef.current !== null) {
+        window.clearTimeout(orbResetTimerRef.current);
+        orbResetTimerRef.current = null;
+      }
       const ctrl = new AbortController();
       fetchAbortRef.current = ctrl;
 
@@ -191,7 +208,13 @@ export const CopilotStage: React.FC<Props> = ({
           setFinalUrl(data.graph_run.final_url || '');
         }
         setOrbState(data.graph_run?.status === 'failed' ? 'stopped' : 'acting');
-        window.setTimeout(() => setOrbState('standby'), 2200);
+        if (orbResetTimerRef.current !== null) {
+          window.clearTimeout(orbResetTimerRef.current);
+        }
+        orbResetTimerRef.current = window.setTimeout(() => {
+          orbResetTimerRef.current = null;
+          setOrbState('standby');
+        }, 2200);
       } catch (err: any) {
         if (err?.name === 'AbortError') return;
         setReply('Could not reach NEXUS Desktop backend. Is the app running?');
@@ -220,6 +243,14 @@ export const CopilotStage: React.FC<Props> = ({
     cleanupVad();
     fetchAbortRef.current?.abort();
     fetchAbortRef.current = null;
+    if (orbResetTimerRef.current !== null) {
+      window.clearTimeout(orbResetTimerRef.current);
+      orbResetTimerRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setSpeaking(false);
+    }
     setRecording(false);
     setBusy(false);
     setOrbState('stopped');
@@ -330,9 +361,12 @@ export const CopilotStage: React.FC<Props> = ({
         try {
           const fd = new FormData();
           fd.append('file', blob, 'command.webm');
-          const r = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+          const ac = new AbortController();
+          fetchAbortRef.current = ac;
+          const r = await fetch('/api/voice/transcribe', { method: 'POST', body: fd, signal: ac.signal });
           const d = await r.json();
-          if (abortedRef.current) return;
+          if (abortedRef.current || fetchAbortRef.current !== ac) return;
+          fetchAbortRef.current = null;
           if (d.ok && d.text) {
             setInput(d.text);
             setHint('');
@@ -341,7 +375,8 @@ export const CopilotStage: React.FC<Props> = ({
             setHint(d.note || 'Could not hear speech clearly. Try Instant mode or type below.');
             setOrbState('standby');
           }
-        } catch {
+        } catch (err: any) {
+          if (err?.name === 'AbortError') return;
           setHint('Offline transcription failed. Try Instant mode or type below.');
           setOrbState('standby');
         }
@@ -502,7 +537,7 @@ export const CopilotStage: React.FC<Props> = ({
       const res = await fetch('/api/voice/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text.slice(0, 280) }),
+        body: JSON.stringify({ text: text.slice(0, 600) }),
       });
       if (!res.ok) throw new Error('TTS unavailable');
       const blob = await res.blob();

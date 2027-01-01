@@ -271,17 +271,23 @@ def send_unicode_text(
             vk_return = 0x0D
             ev_down = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk_return, wScan=0, dwFlags=0, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
             ev_up = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk_return, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
+            sent = _send_inputs(ev_down, ev_up)
+            if sent != 2:
+                if sent == 1:
+                    _send_inputs(ev_up)
+                raise RuntimeError(f"SendInput typing stopped at char {typed} (UIPI/elevated target?).")
         else:
-            code_unit = ord(ch)
-            ev_down = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
-            ev_up = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
-
-        sent = _send_inputs(ev_down, ev_up)
-        if sent != 2:
-            # Release dangling key-down if partial pair dispatched (safety lesson from DeskDive)
-            if sent == 1:
-                _send_inputs(ev_up)
-            raise RuntimeError(f"SendInput typing stopped at char {typed} (UIPI/elevated target?).")
+            # Encode UTF-16LE code units so non-BMP characters (emojis) emit valid surrogate pairs instead of overflowing WORD
+            utf16 = ch.encode("utf-16-le")
+            for i in range(0, len(utf16), 2):
+                code_unit = int.from_bytes(utf16[i : i + 2], "little")
+                ev_down = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
+                ev_up = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=NEXUS_INPUT_MARKER)))
+                sent = _send_inputs(ev_down, ev_up)
+                if sent != 2:
+                    if sent == 1:
+                        _send_inputs(ev_up)
+                    raise RuntimeError(f"SendInput typing stopped at char {typed} (UIPI/elevated target?).")
         typed += 1
         if delay_sec > 0:
             time.sleep(delay_sec)

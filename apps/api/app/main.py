@@ -28,6 +28,7 @@ from app.routers import (
     skills_router,
     vault_router,
     voice_graph_router,
+    workflows_router,
 )
 from app.scheduler import NexusScheduler
 
@@ -43,6 +44,17 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         sched.stop()
+        for closer in (
+            getattr(container.lane_queue, "close", None),
+            getattr(container.desktop, "close", None),
+            getattr(container.relay, "close", None),
+            getattr(container.llm, "close", None),
+        ):
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:
+                    pass
 
 
 app = FastAPI(
@@ -66,13 +78,16 @@ app.add_middleware(
 
 @app.middleware("http")
 async def remote_token_auth_middleware(request: Request, call_next):
-    """When NEXUS_REMOTE_TOKEN is configured, require Bearer auth on all /api/* routes except /api/health."""
+    """When NEXUS_REMOTE_TOKEN is configured, require Bearer auth on remote /api/* requests."""
     token = settings.nexus_remote_token.strip()
     if token and request.url.path.startswith("/api/") and request.url.path != "/api/health":
-        auth = request.headers.get("Authorization", "")
-        expected = f"Bearer {token}"
-        if not secrets.compare_digest(auth, expected):
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized: valid NEXUS_REMOTE_TOKEN required."})
+        client_host = (request.client.host if request.client else "").strip().lower()
+        is_loopback = client_host in {"127.0.0.1", "::1", "localhost"}
+        if not is_loopback:
+            auth = request.headers.get("Authorization", "")
+            expected = f"Bearer {token}"
+            if not secrets.compare_digest(auth, expected):
+                return JSONResponse(status_code=401, content={"detail": "Unauthorized: valid NEXUS_REMOTE_TOKEN required."})
     return await call_next(request)
 
 
@@ -92,6 +107,7 @@ app.include_router(skills_router.router)
 app.include_router(memory_router.router)
 app.include_router(antigravity_router.router)
 app.include_router(settings_router.router)
+app.include_router(workflows_router.router)
 
 
 @app.get("/api/health")

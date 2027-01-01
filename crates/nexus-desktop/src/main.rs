@@ -11,8 +11,18 @@ fn main() {
         if raw.trim().is_empty() {
             continue;
         }
-        let op = serde_json::from_str::<DesktopOp>(&raw).unwrap_or(DesktopOp::Ping);
-        let resp = handle_op(op, &epoch);
+        let resp = match serde_json::from_str::<DesktopOp>(&raw) {
+            Ok(op) => handle_op(op, &epoch),
+            Err(err) => {
+                let err_json = serde_json::json!({
+                    "ok": false,
+                    "error": format!("invalid_op: {err}")
+                });
+                let _ = writeln!(stdout, "{err_json}");
+                let _ = stdout.flush();
+                continue;
+            }
+        };
         if let Ok(json) = serde_json::to_string(&resp) {
             let _ = writeln!(stdout, "{json}");
             let _ = stdout.flush();

@@ -73,6 +73,10 @@ SAFE_APPS: Dict[str, List[str]] = {
     "vscode": ["code"],
     "vs code": ["code"],
     "visual studio code": ["code"],
+    "paint": ["mspaint.exe"],
+    "wordpad": ["wordpad.exe"],
+    "task manager": ["taskmgr.exe"],
+    "taskmgr": ["taskmgr.exe"],
 }
 
 # Friendly aliases mapped to Start Menu .lnk basenames

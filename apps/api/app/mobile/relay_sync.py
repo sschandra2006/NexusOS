@@ -101,17 +101,42 @@ class CloudRelaySync:
             "Content-Type": "application/json",
         }
 
+    def close(self) -> None:
+        try:
+            self._http.close()
+        except Exception:
+            pass
+
     def send_heartbeat(self, state: str = "idle") -> bool:
         url, tok = self._relay_creds()
         if not (url and tok):
             return False
         try:
             rt = self.container.llm.ollama_runtime_status()
+            details = rt.get("loaded_model_details") or []
+            loaded = rt.get("loaded_models") or []
+            active_model = "idle"
+            vram_mb = 0
+            if details and isinstance(details[0], dict):
+                first = details[0]
+                active_model = str(first.get("name") or self.container.settings.ollama_model)
+                vram_bytes = int(first.get("size_vram") or 0)
+                vram_mb = round(vram_bytes / (1024 * 1024)) if vram_bytes else 0
+            elif loaded:
+                first = loaded[0]
+                if isinstance(first, dict):
+                    active_model = str(first.get("name") or self.container.settings.ollama_model)
+                    vram_bytes = int(first.get("size_vram") or 0)
+                    vram_mb = round(vram_bytes / (1024 * 1024)) if vram_bytes else 0
+                else:
+                    active_model = str(first)
+            elif self.container.llm.active_provider() == "meshpool":
+                active_model = f"meshpool:{self.container.settings.meshpool_model or 'auto'}"
             payload = {
                 "desktop_id": "primary",
                 "status": state,
-                "active_model": self.container.settings.ollama_model if rt.get("loaded_models") else "idle",
-                "vram_mb": 2236 if rt.get("loaded_models") else 0,
+                "active_model": active_model,
+                "vram_mb": vram_mb,
                 "last_seen_at": utc_now_iso(),
             }
             r = self._http.post(f"{url}/api/relay/heartbeat", json=payload, headers=self._headers(tok), timeout=8.0)
@@ -175,23 +200,22 @@ class CloudRelaySync:
         expires_at = item.get("expires_at")
         stale_gui_sec = int(getattr(self.container.settings, "nexus_relay_stale_gui_sec", 1800))
 
+        replay_payload = None
         with Session(self.container.engine) as session:
             # At-most-once idempotency guard
             if cloud_id:
                 existing = session.exec(select(RemoteCommand).where(RemoteCommand.cloud_id == cloud_id)).first()
                 if existing:
-                    self._post_result(
-                        cloud_id,
-                        existing.status,
-                        existing.result_summary,
-                        "idempotent_replay",
-                        "cached",
-                    )
-                    return {"cloud_id": cloud_id, "status": existing.status, "deduped": True}
+                    replay_payload = (cloud_id, existing.status, existing.result_summary)
+        if replay_payload is not None:
+            self._post_result(replay_payload[0], replay_payload[1], replay_payload[2], "idempotent_replay", "cached")
+            return {"cloud_id": replay_payload[0], "status": replay_payload[1], "deduped": True}
 
-            if not cmd:
-                self._post_result(cloud_id, "failed", "Empty command ignored.", "validation", "empty")
-                return {"cloud_id": cloud_id, "status": "failed"}
+        if not cmd:
+            self._post_result(cloud_id, "failed", "Empty command ignored.", "validation", "empty")
+            return {"cloud_id": cloud_id, "status": "failed"}
+
+        with Session(self.container.engine) as session:
 
             row = RemoteCommand(
                 source="mobile_queue",

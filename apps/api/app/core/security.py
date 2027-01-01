@@ -303,6 +303,8 @@ class SecretVault:
         self.tokens_path.write_bytes(self._fernet.encrypt(raw))
 
     def set_credentials(self, key: str, credentials: Dict[str, Any]) -> None:
+        if self._frozen:
+            raise ValueError("Vault is frozen (Panic Revoke active). Unfreeze before writing credentials.")
         data = self._read_all()
         data[key] = credentials
         self._write_all(data)
@@ -330,6 +332,8 @@ class SecretVault:
         }
 
     def delete_credentials(self, key: str) -> bool:
+        if self._frozen:
+            raise ValueError("Vault is frozen (Panic Revoke active). Unfreeze before modifying credentials.")
         data = self._read_all()
         if key in data:
             del data[key]
@@ -347,7 +351,7 @@ class SecretVault:
         return self._frozen
 
     def panic_purge_memory(self) -> Dict[str, Any]:
-        """Freeze vault credential reads immediately and purge in-memory keyring entries."""
+        """Freeze vault credential reads/writes immediately and purge in-memory keyring entries."""
         self._frozen = True
         keys = list(self.keyring._memory.keys())
         for k in keys:

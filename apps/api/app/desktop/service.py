@@ -67,6 +67,15 @@ class NexusDesktopService:
         # Pending single-action approval bound in memory to frame hash, hwnd, expiry
         self._pending_binding: Optional[Dict[str, Any]] = None
 
+    def close(self) -> None:
+        """Cleanly terminate the persistent Rust nexus-desktop subprocess on API shutdown."""
+        closer = getattr(self.rust_desktop, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
+
     def permissions_status(self) -> Dict[str, Any]:
         pywin32_ok = False
         try:

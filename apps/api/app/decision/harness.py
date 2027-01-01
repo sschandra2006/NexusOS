@@ -98,7 +98,8 @@ class DecisionHarness:
             escalate = False
         elif decision.route == "local_action" and not decision.abstained:
             final_route = "local_action"
-            escalate = True  # Let lightweight LLM fallback map phrased open/search intent
+            # High-confidence non-LLM router hits (e.g. MiniLM ONNX) don't need System 2 escalation
+            escalate = decision.engine != "minilm_onnx_int8"
         else:
             final_route = "chat_draft"
             escalate = True
@@ -142,6 +143,7 @@ class DecisionHarness:
         )
         return {
             "system1": self.system1.status(),
+            "minilm_router": self.minilm_router.status() if self.minilm_router is not None else {"enabled": False},
             "system2_model": self.system2_model,
             "context_token_budget": self.context_token_budget,
             "total_decisions": self._total_decisions,

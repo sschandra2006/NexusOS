@@ -119,6 +119,13 @@ def get_hardware_status(container: AppContainer = Depends(get_container)) -> Dic
         "whisper": whisper_status(),
         "ollama": container.llm.ollama_runtime_status(),
         "llamacpp": container.llm.llamacpp_runtime_status() if hasattr(container.llm, "llamacpp_runtime_status") else {"online": False},
+        "meshpool": {
+            "enabled": bool(getattr(container.settings, "meshpool_enabled", False)),
+            "online": container.llm.meshpool_is_online(use_cache=True) if hasattr(container.llm, "meshpool_is_online") else False,
+            "url": container.llm._meshpool_v1_url() if hasattr(container.llm, "_meshpool_v1_url") else "",
+            "model": str(getattr(container.settings, "meshpool_model", "") or ""),
+        },
+        "active_provider": container.llm.active_provider(),
         "system1": container.decision.system1.active_engine_name,
         "relay": container.relay.status() if getattr(container, "relay", None) else {"configured": False},
     }
@@ -221,11 +228,14 @@ def delete_gemini_key(container: AppContainer = Depends(get_container)) -> Dict[
 
 
 @router.post("/transcribe")
-async def transcribe_voice(file: UploadFile = File(...)) -> Dict[str, Any]:
+async def transcribe_voice(
+    file: UploadFile = File(...),
+    container: AppContainer = Depends(get_container),
+) -> Dict[str, Any]:
     """Alias forwarding to the canonical /api/voice/transcribe handler."""
     from app.routers.voice_graph_router import voice_transcribe
 
-    return await voice_transcribe(file=file)
+    return await voice_transcribe(file=file, container=container)
 
 
 def _load_system2_context(container: AppContainer, cmd: str):

@@ -65,6 +65,22 @@ body {
   50% { transform: scale(1.05); opacity: 1; }
 }
 
+@keyframes nexus-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .nexus-orb-fallback {
   animation: nexus-breathe 3.6s ease-in-out infinite;
+}
+
+.nexus-orb-spin {
+  animation: nexus-spin 12s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nexus-orb-fallback,
+  .nexus-orb-spin {
+    animation: none;
+  }
 }

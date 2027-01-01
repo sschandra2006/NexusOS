@@ -81,12 +81,23 @@ class Settings(BaseSettings):
 
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
+    openai_base_url: str = ""
+
+    # Optional MeshPool OpenAI-compatible distributed pool (e.g. http://localhost:8080/v1)
+    meshpool_enabled: bool = False
+    meshpool_base_url: str = "http://localhost:8080/v1"
+    meshpool_api_key: str = ""
+    meshpool_model: str = ""
 
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
+    nexus_action_model: str = "nexus-action:1.5b-r4"
+    nexus_dispatcher_enabled: bool = True
     ollama_vision_model: str = ""
     ollama_num_ctx: int = 2048
+    ollama_num_gpu: int = -1  # -1 = auto (1.5B fits ~1.2 GB VRAM); set e.g. 22 to cap 3B under ~1.6 GB VRAM
     ollama_keep_alive: str = "2m"
+    nexus_max_vram_mib: int = 2048  # Half of 4 GB RTX 3050 VRAM target budget
 
     # Opt-in llama.cpp (`llama-server`, sm_86-tuned 4 GB VRAM backend; dormant unless NEXUS_LLM_PROVIDER=llamacpp)
     llamacpp_bin: str = ""
@@ -115,6 +126,11 @@ class Settings(BaseSettings):
     nexus_stt_model_dir: str = ""
     nexus_voice_log: bool = False
     nexus_cdp_port: int = 9222
+
+    # Optional Obscura Browser (read-only research_fetch tool; zero replacement of interactive Chrome CDP)
+    obscura_bin: str = ""
+    obscura_timeout_sec: int = 12
+    obscura_max_chars: int = 2200
 
     # Dual-process decision layer (Laya System 1 + optional MiniLM ONNX Stage-1 + Attention context budget)
     nexus_enable_laya: bool = False

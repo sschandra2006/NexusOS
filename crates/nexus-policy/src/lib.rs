@@ -70,6 +70,7 @@ pub const SAFE_HOTKEYS: &[&str] = &[
     "alt+right",
     "enter",
     "escape",
+    "esc",
     "tab",
     "backspace",
     "up",

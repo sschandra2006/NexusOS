@@ -49,7 +49,21 @@ def _log(msg: str) -> None:
 def _is_allowed_local_url(url: str) -> bool:
     try:
         parsed = urlparse(url)
-        return parsed.scheme in {"http", "https"} and parsed.hostname in {"127.0.0.1", "localhost"}
+        if parsed.scheme not in {"http", "https"}:
+            return False
+        host = parsed.hostname or ""
+        if host in {"127.0.0.1", "localhost"}:
+            return True
+        # Allow RFC1918 LAN IP strictly for the read-only /mobile remote preview path
+        if parsed.path.startswith("/mobile"):
+            import ipaddress
+
+            try:
+                ip = ipaddress.ip_address(host)
+                return bool(ip.is_private and not ip.is_unspecified)
+            except ValueError:
+                return False
+        return False
     except Exception:
         return False
 
@@ -219,7 +233,7 @@ def main() -> None:
                     cur = str(window.get_current_url() or "")
                     tp = urlparse(target)
                     cp = urlparse(cur)
-                    if cp.netloc and cp.netloc == tp.netloc:
+                    if cp.netloc and cp.netloc == tp.netloc and not tp.path.startswith("/mobile") and not cp.path.startswith("/mobile"):
                         qs = f"?{tp.query}" if tp.query else ""
                         js = (
                             f"(() => {{ if (window.__NEXUS_APP_READY) {{ "

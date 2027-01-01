@@ -42,6 +42,11 @@ class BrowserExtractArgs(_StrictModel):
     pass
 
 
+class ResearchFetchArgs(_StrictModel):
+    url: str = Field(min_length=8, max_length=500)
+    max_chars: int = Field(default=2200, ge=200, le=4800)
+
+
 class AppLaunchArgs(_StrictModel):
     name: str = Field(min_length=1, max_length=80)
 
@@ -108,6 +113,7 @@ _TOOL_SPECS: List[Tuple[str, str, type[BaseModel]]] = [
     ("browser_snapshot", "Read a compact ARIA accessibility tree of the active webpage with clickable [e1],[e2] refs.", BrowserSnapshotArgs),
     ("browser_act", "Interact with the active webpage: click/fill/type by [ref], press key, scroll, back, forward, refresh, new_tab, close_tab, pause_media.", BrowserActArgs),
     ("browser_extract_text", "Extract visible readable text from the active webpage (for summarizing or reading).", BrowserExtractArgs),
+    ("research_fetch", "Fast read-only web research fetch via lightweight headless Obscura (docs, articles, public job boards). Falls back to Chrome CDP if JS-heavy.", ResearchFetchArgs),
     ("app_launch", "Launch an installed Windows desktop app (Notepad, Calculator, VS Code, Chrome, Edge, Antigravity, etc.).", AppLaunchArgs),
     ("window_manage", "Manage Windows app windows: list, focus, minimize, maximize, restore, or close.", WindowManageArgs),
     ("ui_snapshot", "Inspect the active desktop window's Windows UI Automation controls with [u1],[u2] refs.", UISnapshotArgs),
@@ -133,6 +139,13 @@ def build_ollama_tools(allowed_names: Optional[List[str]] = None) -> List[Dict[s
             continue
         schema = model.model_json_schema()
         schema.pop("title", None)
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for p_meta in props.values():
+                if isinstance(p_meta, dict):
+                    p_meta.pop("title", None)
+                    p_meta.pop("minLength", None)
+                    p_meta.pop("maxLength", None)
         tools.append(
             {
                 "type": "function",
@@ -155,24 +168,49 @@ def select_tools_for_command(command: str, active_title: str = "") -> List[str]:
     """
     cmd_low = (command or "").lower()
     title_low = (active_title or "").lower()
+    import re as _re
+
     is_deictic = any(
         w in cmd_low
         for w in ("this", "here", "current", "active", "selected", "page", "tab", "screen", "window", "buttons", "controls")
     )
-    wants_media = any(
-        k in cmd_low
-        for k in ("volume", "mute", "unmute", "louder", "quieter", "next track", "previous track", "prev track", "next song", "previous song", "screenshot", "play music", "pause music")
+    wants_media = bool(
+        _re.search(
+            r"\b(?:volume|mute|unmute|louder|quieter|audio|sound|silence|screen\s*shot|"
+            r"next\s+track|prev(?:ious)?\s+track|next\s+song|prev(?:ious)?\s+song|"
+            r"(?:play|pause|resume)\s+(?:the\s+)?(?:music|song|track|audio|media))\b",
+            cmd_low,
+        )
     )
-    wants_window = any(
-        k in cmd_low
-        for k in ("switch to", "focus", "minimize", "maximize", "restore window", "close window", "window")
+    is_tab_close = bool(_re.search(r"\bclose\s+(?:this\s+|the\s+|active\s+|current\s+)?tab\b", cmd_low))
+    is_app_launch_windows = bool(_re.search(r"\b(?:open|launch|start)\s+windows\s+\w+", cmd_low))
+    wants_window = (
+        not is_tab_close
+        and not is_app_launch_windows
+        and bool(
+            _re.search(
+                r"\b(?:switch\s+to|focus|minimize|maximize|restore\s+window|close\s+(?:the\s+)?(?:\w+\s+)?window|window|hide|tuck\s+away)\b",
+                cmd_low,
+            )
+        )
     )
     wants_agy = any(k in cmd_low for k in ("antigravity", "anti-gravity", "anti gravity", "antigrav", "agy", "codebase", "run tests", "pytest"))
     if wants_agy and not any(k in cmd_low for k in ("switch to", "minimize", "maximize", "close window")):
         tools = ["run_antigravity", "app_launch", "window_manage", "ask_user", "done"]
         return tools
+    if _re.search(r"\b(?:create|write|make|prepare|draft|generate)\s+(?:a|an|the)?\s*(?:docx\s+|word\s+)?(?:document|doc|report|essay|resume|cover\s+letter)\b", cmd_low) or "docx" in cmd_low:
+        return ["create_document", "app_launch", "window_manage", "ask_user", "done"]
+    if _re.search(r"\b(?:draw|sketch|create\s+(?:a\s+)?drawing|generate\s+(?:an?\s+)?image)\b", cmd_low) or (
+        "paint " in cmd_low and not _re.search(r"\b(?:open|launch|start)\s+(?:ms\s+)?paint\b", cmd_low)
+    ):
+        return ["create_drawing", "app_launch", "window_manage", "ask_user", "done"]
+    if _re.search(
+        r"\b(?:what\s+time|current\s+(?:clock\s+)?time|clock\s+time|what\s+(?:is\s+the\s+)?date|today'?s?\s+date|what\s+day\s+is\s+(?:it|today)|day\s+of\s+the\s+week|date\s+and\s+time)\b",
+        cmd_low,
+    ):
+        return ["get_datetime", "ask_user", "done"]
 
-    is_web_cmd = any(
+    is_web_cmd = not wants_window and any(
         k in cmd_low
         for k in (
             "chrome", "edge", "firefox", "comet", "browser", "youtube", "gmail", "github", "reddit",
@@ -207,10 +245,19 @@ def select_tools_for_command(command: str, active_title: str = "") -> List[str]:
     if wants_window and not is_web_cmd:
         return ["window_manage", "app_launch", "ui_snapshot", "ui_act", "system_media", "ask_user", "done"]
     if is_web and not is_desktop:
+        wants_research = any(
+            k in cmd_low
+            for k in (
+                "research", "fetch", "read url", "docs", "documentation",
+                "job description", "greenhouse", "lever.co", "ashbyhq", "article",
+            )
+        )
         if wants_media:
             return ["browser_open", "browser_act", "browser_extract_text", "system_media", "ask_user", "done"]
         base = ["browser_open", "browser_snapshot", "browser_act", "browser_extract_text"]
-        if wants_window:
+        if wants_research:
+            base = ["research_fetch", "browser_open", "browser_extract_text"]
+        elif wants_window:
             base = ["browser_open", "browser_act", "browser_extract_text", "window_manage"]
         base.extend(["ask_user", "done"])
         return base[:6]
@@ -235,6 +282,16 @@ def select_tools_for_command(command: str, active_title: str = "") -> List[str]:
 def _policy_gate(name: str, args: Dict[str, Any], mode: str) -> Optional[Dict[str, Any]]:
     """Block sensitive credential entry and require confirmation for risky external writes."""
     if name in {"done", "ask_user", "get_datetime", "browser_snapshot", "browser_extract_text", "ui_snapshot"}:
+        return None
+    if name == "research_fetch":
+        url_low = str(args.get("url") or "").lower()
+        if any(kw in url_low for kw in ("password=", "token=", "api_key=", "secret=", "otp=")):
+            return {
+                "ok": False,
+                "blocked": True,
+                "status": "awaiting_user_approval",
+                "error": "Blocked URL containing sensitive query parameter.",
+            }
         return None
     if name == "window_manage" and str(args.get("action", "")).lower() == "list":
         return None
@@ -267,6 +324,7 @@ def dispatch_tool(
     desktop_engine,
     active_hwnd: Optional[int] = None,
     mode: str = "guide",
+    max_chars_override: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Validate tool arguments, enforce policy gates, and execute against BrowserEngine/DesktopUIEngine."""
     model_cls = _MODEL_MAP.get(name)
@@ -286,7 +344,7 @@ def dispatch_tool(
         if name == "browser_open":
             res = browser_engine.open_url(parsed["url"], new_tab=bool(parsed.get("new_tab", False)))
         elif name == "browser_snapshot":
-            res = browser_engine.snapshot(max_chars=4500)
+            res = browser_engine.snapshot(max_chars=int(max_chars_override or 4500))
         elif name == "browser_act":
             res = browser_engine.act(
                 parsed["action"],
@@ -296,7 +354,18 @@ def dispatch_tool(
                 delta=int(parsed.get("delta", 0)),
             )
         elif name == "browser_extract_text":
-            res = browser_engine.extract_text(max_chars=4000)
+            res = browser_engine.extract_text(max_chars=int(max_chars_override or 4000))
+        elif name == "research_fetch":
+            from app.agent.obscura_fetcher import research_fetch
+            from app.core.config import get_settings
+
+            cfg = get_settings()
+            res = research_fetch(
+                parsed["url"],
+                max_chars=int(parsed.get("max_chars", 2200)),
+                obscura_bin=cfg.obscura_bin or None,
+                timeout_sec=float(cfg.obscura_timeout_sec),
+            )
         elif name == "app_launch":
             res = desktop_engine.app_launch(parsed["name"])
         elif name == "window_manage":
@@ -339,7 +408,15 @@ def dispatch_tool(
         elif name == "get_datetime":
             res = desktop_engine.get_datetime()
         elif name == "run_antigravity":
-            res = desktop_engine.run_antigravity(parsed["prompt"])
+            prompt_text = parsed["prompt"]
+            extras = []
+            if parsed.get("project"):
+                extras.append(f"[project: {parsed['project']}]")
+            if parsed.get("model"):
+                extras.append(f"[model: {parsed['model']}]")
+            if extras:
+                prompt_text = f"{' '.join(extras)} {prompt_text}"
+            res = desktop_engine.run_antigravity(prompt_text)
         elif name == "ask_user":
             res = {"ok": True, "terminal": "ask_user", "question": parsed["question"]}
         elif name == "done":
@@ -349,4 +426,10 @@ def dispatch_tool(
     except Exception as exc:
         res = {"ok": False, "error": str(exc)[:240]}
 
+    if name in {"browser_snapshot", "browser_extract_text", "research_fetch", "ui_snapshot"} and isinstance(res, dict):
+        from app.core.security import sanitize_untrusted_text
+
+        for k in ("snapshot", "text", "content"):
+            if isinstance(res.get(k), str) and res[k]:
+                res[k] = sanitize_untrusted_text(res[k])
     return redact_dict(res)

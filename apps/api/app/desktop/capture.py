@@ -243,29 +243,44 @@ def capture_window_client_area(hwnd: str) -> Tuple[bytes, Dict[str, Any]]:
 
     origin_x, origin_y = win32gui.ClientToScreen(handle, (0, 0))
     hwnd_dc = win32gui.GetWindowDC(handle)
-    mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
-    save_dc = mfc_dc.CreateCompatibleDC()
-    bitmap = win32ui.CreateBitmap()
-    bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
-    save_dc.SelectObject(bitmap)
+    mfc_dc = None
+    save_dc = None
+    bitmap = None
+    try:
+        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+        save_dc = mfc_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
+        save_dc.SelectObject(bitmap)
 
-    # PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3
-    res = ctypes.windll.user32.PrintWindow(handle, save_dc.GetSafeHdc(), 3)
-    if res != 1:
-        win32gui.DeleteObject(bitmap.GetHandle())
-        save_dc.DeleteDC()
-        mfc_dc.DeleteDC()
-        win32gui.ReleaseDC(handle, hwnd_dc)
-        raise RuntimeError("PrintWindow failed to capture the selected window (blank or protected window).")
+        # PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3
+        res = ctypes.windll.user32.PrintWindow(handle, save_dc.GetSafeHdc(), 3)
+        if res != 1:
+            raise RuntimeError("PrintWindow failed to capture the selected window (blank or protected window).")
 
-    bmpinfo = bitmap.GetInfo()
-    bmpstr = bitmap.GetBitmapBits(True)
-    img = Image.frombuffer("RGB", (bmpinfo["bmWidth"], bmpinfo["bmHeight"]), bmpstr, "raw", "BGRX", 0, 1)
-
-    win32gui.DeleteObject(bitmap.GetHandle())
-    save_dc.DeleteDC()
-    mfc_dc.DeleteDC()
-    win32gui.ReleaseDC(handle, hwnd_dc)
+        bmpinfo = bitmap.GetInfo()
+        bmpstr = bitmap.GetBitmapBits(True)
+        img = Image.frombuffer("RGB", (bmpinfo["bmWidth"], bmpinfo["bmHeight"]), bmpstr, "raw", "BGRX", 0, 1)
+    finally:
+        if bitmap is not None:
+            try:
+                win32gui.DeleteObject(bitmap.GetHandle())
+            except Exception:
+                pass
+        if save_dc is not None:
+            try:
+                save_dc.DeleteDC()
+            except Exception:
+                pass
+        if mfc_dc is not None:
+            try:
+                mfc_dc.DeleteDC()
+            except Exception:
+                pass
+        try:
+            win32gui.ReleaseDC(handle, hwnd_dc)
+        except Exception:
+            pass
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")

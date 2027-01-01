@@ -52,7 +52,7 @@ SAFE_HOTKEY_MAP: Dict[str, List[str]] = {
     "ctrl+f": ["ctrl", "f"],
     "scroll top": ["ctrl", "home"],
     "scroll bottom": ["ctrl", "end"],
-    "copy url": ["ctrl", "l"],
+    "copy url": ["ctrl", "c"],
     "zoom in": ["ctrl", "="],
     "zoom out": ["ctrl", "-"],
     "reset zoom": ["ctrl", "0"],
@@ -60,9 +60,6 @@ SAFE_HOTKEY_MAP: Dict[str, List[str]] = {
     "bookmark": ["ctrl", "d"],
     "hard reload": ["ctrl", "shift", "r"],
     "devtools": ["ctrl", "shift", "i"],
-    "mute tab": ["ctrl", "m"],
-    "duplicate tab": ["ctrl", "l"],
-    "pin tab": ["ctrl", "l"],
     "captions": ["c"],
     "theater mode": ["t"],
     "miniplayer": ["i"],
@@ -496,7 +493,6 @@ def parse_in_app_command(command: str, active_title: str = "") -> Optional[Dict[
         "print": "print", "print this page": "print", "print page": "print", "print document": "print",
         "bookmark": "bookmark", "bookmark this page": "bookmark",
         "devtools": "devtools", "open devtools": "devtools", "inspect page": "devtools",
-        "mute tab": "mute tab", "mute this tab": "mute tab",
         "new slide": "new slide", "create new slide": "new slide",
         "bold": "bold", "bold this text": "bold",
         "scroll to top": "scroll top", "go to top": "scroll top",
@@ -792,16 +788,21 @@ def execute_in_app_command(
         if sys.platform != "win32":
             return {"ok": False, "message": "Save-As hotkey is only supported on Windows."}
         try:
+            import ctypes
             import time
             from app.desktop.win_input import send_hotkey, send_unicode_text
 
             target_hwnd = active_hwnd or int(ctypes.windll.user32.GetForegroundWindow())
             _focus_hwnd(int(target_hwnd))
             send_hotkey(["ctrl", "s"], expected_hwnd=int(target_hwnd))
-            time.sleep(0.35)
-            send_unicode_text(str(action.get("filename") or "output"))
-            send_hotkey(["enter"])
-            return {"ok": True, "provider": "win_input", "message": f"Triggered Save dialog with filename '{action.get('filename')}'."}
+            time.sleep(0.45)
+            # Only type filename if a distinct Save dialog took foreground focus (never corrupt an already-saved document!)
+            fg_after = int(ctypes.windll.user32.GetForegroundWindow())
+            if fg_after and fg_after != int(target_hwnd):
+                send_unicode_text(str(action.get("filename") or "output"), expected_hwnd=fg_after)
+                send_hotkey(["enter"], expected_hwnd=fg_after)
+                return {"ok": True, "provider": "win_input", "message": f"Triggered Save dialog with filename '{action.get('filename')}'."}
+            return {"ok": True, "provider": "win_input", "message": "Triggered Ctrl+S (no separate Save dialog opened)."}
         except Exception as exc:
             return {"ok": False, "message": f"Save-As failed: {exc}"}
 
@@ -913,15 +914,14 @@ def execute_in_app_command(
         m_act = str(action.get("action") or "")
         if m_act == "screenshot":
             try:
-                from pathlib import Path
-                from app.desktop.capture import capture_window_png
+                import time
+                from app.core.config import get_settings
+                from app.desktop.capture import capture_window_client_area
 
-                out_dir = Path(__file__).resolve().parents[4] / "personal" / "artifacts" / "screenshots"
+                out_dir = get_settings().resolve_vault_dir() / "desktop_artifacts"
                 out_dir.mkdir(parents=True, exist_ok=True)
-                data = capture_window_png(int(target_hwnd)) if target_hwnd else None
+                data = capture_window_client_area(str(int(target_hwnd)))[0] if target_hwnd else None
                 if data:
-                    import time
-
                     fp = out_dir / f"shot_{int(time.time())}.png"
                     fp.write_bytes(data)
                     return {"ok": True, "provider": "win_capture", "message": f"Saved screenshot to {fp.name}."}
@@ -944,13 +944,19 @@ def execute_in_app_command(
 
             w_act = str(action.get("action") or "")
             query = str(action.get("title_query") or "").strip()
-            hwnd = _find_window_by_keyword(query) if query else target_hwnd
+            if query:
+                hwnd = _find_window_by_keyword(query)
+                if not hwnd:
+                    return {"ok": False, "message": f"No window found matching '{query}'."}
+            else:
+                hwnd = target_hwnd or int(ctypes.windll.user32.GetForegroundWindow())
             if not hwnd:
-                import ctypes
+                return {"ok": False, "message": "No active window."}
+            if w_act in {"minimize", "maximize", "restore", "close"}:
+                from app.desktop.capture import is_hwnd_elevated
 
-                hwnd = int(ctypes.windll.user32.GetForegroundWindow())
-            if not hwnd:
-                return {"ok": False, "message": f"No window found matching '{query}'." if query else "No active window."}
+                if is_hwnd_elevated(int(hwnd)):
+                    return {"ok": False, "blocked": True, "message": f"Refusing to {w_act} an elevated/admin window."}
             if w_act == "focus":
                 _focus_hwnd(int(hwnd))
                 return {"ok": True, "provider": "win_window", "message": f"Switched to '{query or 'window'}'."}
@@ -964,11 +970,13 @@ def execute_in_app_command(
                 ctypes.windll.user32.ShowWindow(int(hwnd), 9)  # SW_RESTORE
                 return {"ok": True, "provider": "win_window", "message": "Restored window."}
             if w_act == "close":
-                title_chk = (active_title or "").lower()
+                buf = ctypes.create_unicode_buffer(256)
+                ctypes.windll.user32.GetWindowTextW(int(hwnd), buf, 256)
+                title_chk = (buf.value or "").lower()
                 if any(tok in title_chk for tok in ("nexus —", "task manager", "windows security")):
                     return {"ok": False, "blocked": True, "message": "Refusing to close protected window."}
                 ctypes.windll.user32.PostMessageW(int(hwnd), 0x0010, 0, 0)  # WM_CLOSE
-                return {"ok": True, "provider": "win_window", "message": "Closed active window."}
+                return {"ok": True, "provider": "win_window", "message": "Closed target window."}
         except Exception as exc:
             return {"ok": False, "message": f"Window action failed: {exc}"}
 

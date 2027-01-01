@@ -46,7 +46,7 @@ class GitHubConnector(PlatformConnector):
         scopes_header = resp.headers.get("x-oauth-scopes", "")
         scopes = [s.strip() for s in scopes_header.split(",") if s.strip()]
         self.secrets.set_credentials(
-            self.platform,
+            (credentials.get("account_id") or "").strip() or self.platform,
             {
                 "access_token": token,
                 "login": login,
@@ -118,9 +118,11 @@ class GitHubConnector(PlatformConnector):
             return {"platform": self.platform, "resource": "repos", "items": items}
 
         if resource == "readme":
-            repo_full_name = kwargs.get("repo_full_name", "")
-            if not repo_full_name or "/" not in repo_full_name:
-                raise ValueError("repo_full_name must be 'owner/repo'.")
+            import re as _re
+
+            repo_full_name = str(kwargs.get("repo_full_name", "")).strip()
+            if not _re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo_full_name) or ".." in repo_full_name:
+                raise ValueError("repo_full_name must be a valid 'owner/repo' slug.")
             with httpx.Client(timeout=15.0) as client:
                 resp = client.get(
                     f"https://api.github.com/repos/{repo_full_name}/readme",

@@ -133,9 +133,12 @@ const MOBILE_HTML = `<!doctype html>
             '<div style="display:flex;justify-content:space-between;gap:8px;"><strong>'+esc(c.command_text)+'</strong><span class="badge">'+esc(c.status)+'</span></div>' +
             (c.result_summary ? '<div class="small" style="margin-top:4px;color:#e4e4e7;">'+esc(c.result_summary)+'</div>' : '') +
             '<div class="small" style="margin-top:4px;">'+esc(String(c.created_at||'').slice(0,19).replace('T',' ')) +
-            (c.status==='queued' ? ' · <a href="#" style="color:#fca5a5;" onclick="cancelCmd(\\''+esc(c.id)+'\\');return false;">Cancel</a>' : '') + '</div>' +
+            (c.status==='queued' ? ' · <a href="#" style="color:#fca5a5;" data-cancel-id="'+esc(c.id)+'">Cancel</a>' : '') + '</div>' +
           '</div>'
         ).join('');
+        list.querySelectorAll('[data-cancel-id]').forEach(el => {
+          el.addEventListener('click', (ev) => { ev.preventDefault(); cancelCmd(el.getAttribute('data-cancel-id') || ''); });
+        });
       } catch (e) {
         document.getElementById('hbText').textContent = 'Relay error: ' + e.message;
       }
@@ -209,7 +212,7 @@ export default {
       const enc = body.payload_enc ? 1 : 0;
       const nonce = body.nonce ? String(body.nonce).slice(0, 128) : null;
 
-      await env.DB.prepare(
+      const ins = await env.DB.prepare(
         `INSERT INTO command_queue
           (id, device_id, command_text, payload_enc, nonce, status, expires_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?7)
@@ -218,8 +221,9 @@ export default {
         .bind(id, deviceId, text, enc, nonce, expiresIso, nowIso)
         .run();
 
-      console.log(JSON.stringify({ event: 'command_queued', id, deviceId, ttlHours }));
-      return json({ id, status: 'queued', expires_at: expiresIso, created_at: nowIso }, 201);
+      const inserted = (ins.meta?.changes ?? 0) > 0;
+      console.log(JSON.stringify({ event: inserted ? 'command_queued' : 'command_duplicate', id, deviceId, ttlHours }));
+      return json({ id, status: 'queued', duplicate: !inserted, expires_at: expiresIso, created_at: nowIso }, inserted ? 201 : 200);
     }
 
     if (path === '/api/relay/commands' && method === 'GET') {
@@ -237,7 +241,8 @@ export default {
     const delMatch = path.match(/^\/api\/relay\/commands\/([^/]+)$/);
     if (delMatch && method === 'DELETE') {
       if (!(await bearerEquals(auth, env.MOBILE_TOKEN))) return json({ error: 'Unauthorized' }, 401);
-      const id = decodeURIComponent(delMatch[1]);
+      let id: string;
+      try { id = decodeURIComponent(delMatch[1]); } catch { return json({ error: 'Invalid command id' }, 400); }
       const res = await env.DB.prepare(
         `DELETE FROM command_queue WHERE id = ?1 AND status = 'queued'`
       )
@@ -251,6 +256,8 @@ export default {
       if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const nowIso = new Date().toISOString();
+      const rawVram = Number(body.vram_mb ?? 0);
+      const safeVram = Number.isFinite(rawVram) ? Math.max(0, Math.round(rawVram)) : 0;
       await env.DB.prepare(
         `INSERT INTO desktop_heartbeat (desktop_id, status, active_model, vram_mb, last_seen_at)
          VALUES ('primary', ?1, ?2, ?3, ?4)
@@ -263,7 +270,7 @@ export default {
         .bind(
           String(body.status || 'online').slice(0, 32),
           String(body.active_model || 'idle').slice(0, 80),
-          Number(body.vram_mb || 0),
+          safeVram,
           nowIso
         )
         .run();
@@ -272,40 +279,38 @@ export default {
 
     if (path === '/api/relay/pending' && method === 'GET') {
       if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
-      const limit = Math.max(1, Math.min(25, Number(url.searchParams.get('limit') || 10)));
+      const rawLimit = Number(url.searchParams.get('limit') || 10);
+      const limit = Math.max(1, Math.min(25, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 10));
       const nowIso = new Date().toISOString();
 
-      // Mark overdue commands expired first
-      await env.DB.prepare(
-        `UPDATE command_queue SET status = 'expired', updated_at = ?1
-         WHERE status = 'queued' AND expires_at < ?1`
-      )
-        .bind(nowIso)
-        .run();
+      // Mark overdue commands expired and reclaim stale claims (>5 min lease)
+      const reclaimCutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE command_queue SET status = 'expired', updated_at = ?1
+           WHERE status IN ('queued', 'claimed') AND expires_at < ?1`
+        ).bind(nowIso),
+        env.DB.prepare(
+          `UPDATE command_queue SET status = 'queued', claimed_by = NULL, claimed_at = NULL, updated_at = ?1
+           WHERE status = 'claimed' AND claimed_at < ?2 AND expires_at >= ?1`
+        ).bind(nowIso, reclaimCutoff),
+      ]);
 
-      const pending = await env.DB.prepare(
-        `SELECT id, device_id, command_text, payload_enc, nonce, status, expires_at, created_at
-         FROM command_queue
-         WHERE status = 'queued'
-         ORDER BY priority DESC, created_at ASC
-         LIMIT ?1`
+      const claimedRes = await env.DB.prepare(
+        `UPDATE command_queue
+         SET status = 'claimed', claimed_by = 'primary', claimed_at = ?1, updated_at = ?1
+         WHERE id IN (
+           SELECT id FROM command_queue
+           WHERE status = 'queued'
+           ORDER BY priority DESC, created_at ASC
+           LIMIT ?2
+         ) AND status = 'queued'
+         RETURNING id, device_id, command_text, payload_enc, nonce, status, expires_at, created_at, claimed_at`
       )
-        .bind(limit)
+        .bind(nowIso, limit)
         .all();
 
-      const claimed: Array<Record<string, unknown>> = [];
-      for (const row of (pending.results ?? []) as Array<Record<string, unknown>>) {
-        const res = await env.DB.prepare(
-          `UPDATE command_queue
-           SET status = 'claimed', claimed_by = 'primary', claimed_at = ?1, updated_at = ?1
-           WHERE id = ?2 AND status = 'queued'`
-        )
-          .bind(nowIso, String(row.id))
-          .run();
-        if ((res.meta?.changes ?? 0) > 0) {
-          claimed.push({ ...row, status: 'claimed', claimed_at: nowIso });
-        }
-      }
+      const claimed = (claimedRes.results ?? []) as Array<Record<string, unknown>>;
       console.log(JSON.stringify({ event: 'commands_claimed', count: claimed.length }));
       return json({ commands: claimed });
     }
@@ -313,14 +318,15 @@ export default {
     const resMatch = path.match(/^\/api\/relay\/commands\/([^/]+)\/result$/);
     if (resMatch && method === 'POST') {
       if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
-      const id = decodeURIComponent(resMatch[1]);
+      let id: string;
+      try { id = decodeURIComponent(resMatch[1]); } catch { return json({ error: 'Invalid command id' }, 400); }
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const nowIso = new Date().toISOString();
       const allowed = new Set(['completed', 'blocked', 'failed', 'expired', 'needs_desktop']);
       const rawStatus = String(body.status || 'completed');
-      const status = allowed.has(rawStatus) ? rawStatus : 'completed';
+      const status = allowed.has(rawStatus) ? rawStatus : 'failed';
 
-      await env.DB.prepare(
+      const upd = await env.DB.prepare(
         `UPDATE command_queue
          SET status = ?1, result_summary = ?2, provider = ?3, decision_route = ?4, finished_at = ?5, updated_at = ?5
          WHERE id = ?6 AND status = 'claimed'`
@@ -334,7 +340,8 @@ export default {
           id
         )
         .run();
-      return json({ ok: true, id, status });
+      const updated = (upd.meta?.changes ?? 0) > 0;
+      return json({ ok: updated, updated, id, status }, updated ? 200 : 409);
     }
 
     return json({ error: 'Not found' }, 404);

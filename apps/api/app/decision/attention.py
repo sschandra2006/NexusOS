@@ -74,6 +74,35 @@ def softmax(logits: Sequence[float]) -> List[float]:
     return [e / total for e in exps]
 
 
+def similarity_scores(
+    query: str,
+    candidates: Sequence[str],
+) -> List[float]:
+    """Compute raw [0.0, 1.0] lexical cosine similarities (safe for threshold gating regardless of pool size)."""
+    if not candidates:
+        return []
+    q_vec = _extract_features(query)
+    if not q_vec:
+        return [0.0] * len(candidates)
+    q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
+    if q_norm == 0.0:
+        return [0.0] * len(candidates)
+    out: List[float] = []
+    for text in candidates:
+        k_vec = _extract_features(text)
+        if not k_vec:
+            out.append(0.0)
+            continue
+        shared = set(q_vec) & set(k_vec)
+        if not shared:
+            out.append(0.0)
+            continue
+        dot = sum(q_vec[t] * k_vec[t] for t in shared)
+        k_norm = math.sqrt(sum(v * v for v in k_vec.values()))
+        out.append(round(dot / (q_norm * k_norm), 4) if k_norm else 0.0)
+    return out
+
+
 def attention_scores(
     query: str,
     candidates: Sequence[str],

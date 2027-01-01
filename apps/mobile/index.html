@@ -98,8 +98,10 @@
 
   <main>
     <div id="offlineBanner" class="card offline hidden">
-      <strong>NEXUS Desktop is offline.</strong><br/>
-      Models and actions only run when your desktop app is open. Start NEXUS on your PC and tap Retry.
+      <div id="offlineMsg">
+        <strong>NEXUS Desktop is offline.</strong><br/>
+        Models and actions only run when your desktop app is open. Start NEXUS on your PC and tap Retry.
+      </div>
       <div style="margin-top:10px;"><button id="retryBtn">Retry Connection</button></div>
     </div>
 
@@ -153,6 +155,7 @@
       dot: document.getElementById('statusDot'),
       pill: document.getElementById('modelPill'),
       offline: document.getElementById('offlineBanner'),
+      offlineMsg: document.getElementById('offlineMsg'),
       retry: document.getElementById('retryBtn'),
       tokenBtn: document.getElementById('tokenBtn'),
       form: document.getElementById('cmdForm'),
@@ -188,6 +191,9 @@
       online = false;
       els.dot.classList.remove('on');
       els.pill.textContent = 'Offline';
+      if (els.offlineMsg) {
+        els.offlineMsg.innerHTML = '<strong>NEXUS Desktop is offline.</strong><br/>Models and actions only run when your desktop app is open. Start NEXUS on your PC and tap Retry.';
+      }
       els.offline.classList.remove('hidden');
       els.send.disabled = true;
       els.mic.disabled = true;
@@ -244,8 +250,20 @@
               </div>
             `).join('')
           : 'No commands yet.';
-      } catch {
-        setOffline();
+      } catch (err) {
+        const msg = String(err && err.message || '');
+        if (/401|403|unauthorized/i.test(msg)) {
+          if (els.offlineMsg) {
+            els.offlineMsg.textContent = 'Auth error — tap Key / check NEXUS_REMOTE_TOKEN.';
+          }
+          els.offline.classList.remove('hidden');
+          els.dot.classList.remove('on');
+          els.pill.textContent = 'auth error';
+          els.send.disabled = true;
+          els.mic.disabled = true;
+        } else {
+          setOffline();
+        }
       }
     }
 

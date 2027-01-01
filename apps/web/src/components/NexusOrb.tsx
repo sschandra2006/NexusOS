@@ -1,5 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
-import * as THREE from 'three';
+import React from 'react';
 
 export type OrbState = 'standby' | 'listening' | 'thinking' | 'acting' | 'stopped';
 
@@ -9,149 +8,109 @@ interface Props {
   amplitude?: number;
 }
 
-const STATE_COLORS: Record<OrbState, [number, number, number]> = {
-  standby: [0.68, 0.14, 0.16],   // calm deep crimson
-  listening: [0.94, 0.27, 0.27], // crisp active red
-  thinking: [0.85, 0.38, 0.22],  // muted ember
-  acting: [0.86, 0.15, 0.15],    // sharp scarlet
-  stopped: [0.42, 0.42, 0.46],   // neutral ash stop
+const STATE_PALETTE: Record<OrbState, { core: string; glow: string; ring: string; speed: string }> = {
+  standby: {
+    core: 'radial-gradient(circle at 35% 30%, #f87171 0%, #991b1b 42%, #18080a 88%)',
+    glow: 'rgba(173, 36, 41, 0.34)',
+    ring: 'rgba(255, 255, 255, 0.16)',
+    speed: '12s',
+  },
+  listening: {
+    core: 'radial-gradient(circle at 35% 30%, #fecaca 0%, #ef4444 45%, #3b0a0c 90%)',
+    glow: 'rgba(239, 68, 68, 0.55)',
+    ring: 'rgba(248, 113, 113, 0.52)',
+    speed: '4.5s',
+  },
+  thinking: {
+    core: 'radial-gradient(circle at 35% 30%, #fed7aa 0%, #d95f38 45%, #241008 90%)',
+    glow: 'rgba(217, 95, 56, 0.45)',
+    ring: 'rgba(251, 146, 60, 0.42)',
+    speed: '3.2s',
+  },
+  acting: {
+    core: 'radial-gradient(circle at 35% 30%, #fee2e2 0%, #dc2626 42%, #290708 88%)',
+    glow: 'rgba(220, 38, 38, 0.62)',
+    ring: 'rgba(255, 255, 255, 0.38)',
+    speed: '2.6s',
+  },
+  stopped: {
+    core: 'radial-gradient(circle at 35% 30%, #a1a1aa 0%, #3f3f46 48%, #101014 90%)',
+    glow: 'rgba(107, 107, 117, 0.22)',
+    ring: 'rgba(255, 255, 255, 0.12)',
+    speed: '24s',
+  },
 };
 
-const VERT = `
-  uniform float uTime;
-  uniform float uAmp;
-  varying vec3 vNormal;
-  varying vec3 vPos;
-  void main() {
-    float wave = sin(position.x * 3.8 + uTime * 2.1) * cos(position.y * 3.8 - uTime * 1.7) * (0.045 + uAmp * 0.16);
-    vec3 displaced = position + normal * wave;
-    vNormal = normalize(normalMatrix * normal);
-    vPos = displaced;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
-  }
-`;
-
-const FRAG = `
-  uniform vec3 uColor;
-  uniform float uTime;
-  varying vec3 vNormal;
-  varying vec3 vPos;
-  void main() {
-    float fresnel = pow(1.0 - max(dot(vNormal, vec3(0.0, 0.0, 1.0)), 0.0), 2.4);
-    float sheen = 0.5 + 0.5 * sin(vPos.y * 4.5 + uTime * 1.8);
-    vec3 core = mix(vec3(0.03, 0.03, 0.04), uColor, 0.42 + sheen * 0.28);
-    vec3 col = mix(core, vec3(0.98, 0.88, 0.88), fresnel * 0.62);
-    float alpha = 0.72 + fresnel * 0.28;
-    gl_FragColor = vec4(col, alpha);
-  }
-`;
-
 export const NexusOrb: React.FC<Props> = ({ state, size = 180, amplitude = 0 }) => {
-  const hostRef = useRef<HTMLDivElement>(null);
-  const stateRef = useRef<OrbState>(state);
-  const ampRef = useRef<number>(amplitude);
-  const [webglFailed, setWebglFailed] = useState(false);
+  const pal = STATE_PALETTE[state];
+  const clampedAmp = Math.max(0, Math.min(1, amplitude));
+  const scale = state === 'listening' ? 1 + clampedAmp * 0.12 : state === 'acting' ? 1.04 : 1;
+  const innerSize = Math.round(size * 0.62);
+  const ringSize = Math.round(size * 0.84);
 
-  stateRef.current = state;
-  ampRef.current = amplitude;
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-    } catch {
-      setWebglFailed(true);
-      return;
-    }
-
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(size, size);
-    host.innerHTML = '';
-    host.appendChild(renderer.domElement);
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 20);
-    camera.position.z = 3.2;
-
-    const targetColor = new THREE.Color(...STATE_COLORS[stateRef.current]);
-    const uniforms = {
-      uTime: { value: 0 },
-      uAmp: { value: 0 },
-      uColor: { value: targetColor.clone() },
-    };
-
-    const geo = new THREE.IcosahedronGeometry(0.92, 3);
-    const mat = new THREE.ShaderMaterial({
-      vertexShader: VERT,
-      fragmentShader: FRAG,
-      uniforms,
-      transparent: true,
-    });
-    const orb = new THREE.Mesh(geo, mat);
-    scene.add(orb);
-
-    const ringGeo = new THREE.RingGeometry(1.12, 1.135, 96);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.16,
-      side: THREE.DoubleSide,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = 0.65;
-    scene.add(ring);
-
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      if (document.hidden) {
-        last = now;
-        return;
-      }
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-
-      const cur = stateRef.current;
-      const speed = cur === 'listening' ? 2.1 : cur === 'thinking' ? 1.5 : cur === 'acting' ? 2.6 : 0.75;
-      uniforms.uTime.value += dt * speed;
-      const ampTarget = cur === 'listening' ? Math.max(0.28, ampRef.current) : cur === 'acting' ? 0.22 : cur === 'thinking' ? 0.14 : 0.04;
-      uniforms.uAmp.value += (ampTarget - uniforms.uAmp.value) * 0.12;
-      uniforms.uColor.value.lerp(new THREE.Color(...STATE_COLORS[cur]), 0.08);
-
-      orb.rotation.y += dt * (cur === 'thinking' ? 0.9 : 0.25);
-      ring.rotation.z -= dt * 0.22;
-      renderer.render(scene, camera);
-    };
-    raf = requestAnimationFrame(tick);
-
-    return () => {
-      cancelAnimationFrame(raf);
-      geo.dispose();
-      mat.dispose();
-      ringGeo.dispose();
-      ringMat.dispose();
-      renderer.dispose();
-    };
-  }, [size]);
-
-  if (webglFailed) {
-    const rgb = STATE_COLORS[state].map((c) => Math.round(c * 255)).join(',');
-    return (
+  return (
+    <div
+      role="img"
+      aria-label={`NEXUS orb ${state}`}
+      className="relative inline-flex items-center justify-center select-none"
+      style={{ width: size, height: size }}
+    >
+      {/* Ambient radial halo (pure CSS — zero WebGL software rendering overhead) */}
       <div
-        className="nexus-orb-fallback rounded-full"
+        className="absolute rounded-full pointer-events-none transition-all duration-300"
         style={{
-          width: size,
-          height: size,
-          background: `radial-gradient(circle at 35% 30%, rgba(255,255,255,0.6), rgba(${rgb},0.55) 45%, rgba(11,13,16,0.95) 85%)`,
-          border: '1px solid rgba(255,255,255,0.18)',
+          width: ringSize,
+          height: ringSize,
+          background: `radial-gradient(circle, ${pal.glow} 0%, transparent 72%)`,
+          transform: `scale(${(scale * 1.18).toFixed(3)})`,
         }}
       />
-    );
-  }
 
-  return <div ref={hostRef} style={{ width: size, height: size }} className="flex items-center justify-center shrink-0" />;
+      {/* Tilted orbital ring */}
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 200 200"
+        className="absolute inset-0 pointer-events-none nexus-orb-spin"
+        style={{ animationDuration: pal.speed }}
+      >
+        <ellipse
+          cx="100"
+          cy="100"
+          rx="84"
+          ry="34"
+          transform="rotate(-24 100 100)"
+          fill="none"
+          stroke={pal.ring}
+          strokeWidth="1.4"
+          strokeDasharray={state === 'thinking' ? '14 8' : 'none'}
+        />
+        <ellipse
+          cx="100"
+          cy="100"
+          rx="76"
+          ry="28"
+          transform="rotate(34 100 100)"
+          fill="none"
+          stroke={pal.ring}
+          strokeWidth="0.9"
+          opacity="0.55"
+        />
+      </svg>
+
+      {/* Core sphere */}
+      <div
+        className={`relative rounded-full transition-transform duration-150 ${
+          state === 'stopped' ? '' : 'nexus-orb-fallback'
+        }`}
+        style={{
+          width: innerSize,
+          height: innerSize,
+          background: pal.core,
+          boxShadow: `0 0 ${Math.round(size * 0.24)}px ${pal.glow}, inset 0 1px 14px rgba(255,255,255,0.22)`,
+          transform: `scale(${scale.toFixed(3)})`,
+        }}
+      />
+    </div>
+  );
 };

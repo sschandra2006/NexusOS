@@ -22,6 +22,7 @@ _AGENT_SYSTEM_PROMPT = (
     "You are NEXUS, a fast local Windows 11 desktop & browser AI assistant.\n"
     "Use the provided tools to complete the user's goal in the FEWEST steps possible.\n"
     "Rules:\n"
+    "- For read-only docs, articles, or job-board URLs, prefer research_fetch(url) first; fall back to browser_open if it signals thin_js_spa.\n"
     "- For web searches, call browser_open with the direct search URL (e.g. https://www.google.com/search?q=... or https://www.youtube.com/results?search_query=...).\n"
     "- For clicking/typing on a website, call browser_snapshot first to get [e1],[e2] refs, then browser_act.\n"
     "- For clicking inside a desktop app, call ui_snapshot first to get [u1],[u2] refs, then ui_act.\n"
@@ -168,7 +169,7 @@ class AgentLoop:
                     return {
                         "ok": False,
                         "status": "stopped",
-                        "provider": "agent_loop_ollama",
+                        "provider": f"agent_loop_{active_prov}",
                         "reply": "Stopped by user.",
                         "steps": steps,
                         "final_url": final_url,
@@ -190,16 +191,15 @@ class AgentLoop:
                     return {
                         "ok": False,
                         "status": "failed",
-                        "provider": "agent_loop_ollama",
+                        "provider": f"agent_loop_{active_prov}",
                         "reply": f"Stopped repeating failing step '{fn_name}'.",
                         "steps": steps,
                         "final_url": final_url,
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                     }
 
-                # Clamp snapshot tool args on small local 2K-ctx models so one page doesn't overflow context.
-                if not is_cloud and fn_name in {"browser_snapshot", "browser_extract_text"}:
-                    raw_args = {**raw_args, "max_chars": min(int(raw_args.get("max_chars", 2200) or 2200), 2200)}
+                # Clamp snapshot tool output on small local 2K-ctx models via internal override (keeps tool schema clean).
+                snap_override = 2200 if (not is_cloud and fn_name in {"browser_snapshot", "browser_extract_text"}) else None
                 result = dispatch_tool(
                     fn_name,
                     raw_args,
@@ -207,6 +207,7 @@ class AgentLoop:
                     desktop_engine=self.desktop_engine,
                     active_hwnd=active_hwnd,
                     mode=mode,
+                    max_chars_override=snap_override,
                 )
                 if result.get("url"):
                     final_url = str(result["url"])
@@ -216,7 +217,7 @@ class AgentLoop:
                     return {
                         "ok": True,
                         "status": "completed",
-                        "provider": "agent_loop_ollama",
+                        "provider": f"agent_loop_{active_prov}",
                         "reply": result["summary"],
                         "steps": steps,
                         "final_url": final_url,
@@ -227,7 +228,7 @@ class AgentLoop:
                     return {
                         "ok": True,
                         "status": "clarify",
-                        "provider": "agent_loop_ollama",
+                        "provider": f"agent_loop_{active_prov}",
                         "reply": result["question"],
                         "steps": steps,
                         "final_url": final_url,
@@ -254,15 +255,38 @@ class AgentLoop:
                         "final_url": final_url,
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                     }
-                # Keep tool observation compact (2400 chars on local 2K ctx, 4800 on cloud)
-                obs_text = json.dumps(result, ensure_ascii=False)[:obs_char_cap]
-                messages.append({"role": "tool", "name": fn_name, "content": obs_text})
+                # Keep tool observation compact and valid JSON (never slice mid-string)
+                obs_text = json.dumps(result, ensure_ascii=False)
+                if len(obs_text) > obs_char_cap:
+                    compact_res = dict(result)
+                    for key in ("snapshot", "text", "content", "elements", "items"):
+                        val = compact_res.get(key)
+                        if isinstance(val, str) and len(val) > obs_char_cap // 2:
+                            compact_res[key] = val[: obs_char_cap // 2] + "...[truncated]"
+                        elif isinstance(val, list) and len(val) > 20:
+                            compact_res[key] = val[:20]
+                    obs_text = json.dumps(compact_res, ensure_ascii=False)
+                    if len(obs_text) > obs_char_cap:
+                        obs_text = json.dumps(
+                            {
+                                "ok": bool(result.get("ok")),
+                                "truncated": True,
+                                "url": str(result.get("url") or "")[:200],
+                                "preview": obs_text[: max(200, obs_char_cap - 300)],
+                            },
+                            ensure_ascii=False,
+                        )
+                tool_msg: Dict[str, Any] = {"role": "tool", "name": fn_name, "content": obs_text}
+                tc_id = str(tc.get("id") or "").strip()
+                if tc_id:
+                    tool_msg["tool_call_id"] = tc_id
+                messages.append(tool_msg)
 
         return {
-            "ok": any(s.get("status") == "passed" for s in steps),
-            "status": "completed" if steps and steps[-1]["status"] == "passed" else "failed",
-            "provider": "agent_loop_ollama",
-            "reply": f"Finished after {len(steps)} step(s).",
+            "ok": False,
+            "status": "incomplete",
+            "provider": f"agent_loop_{active_prov}",
+            "reply": f"Reached step limit ({len(steps)} steps) without completing the goal.",
             "steps": steps,
             "final_url": final_url,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),

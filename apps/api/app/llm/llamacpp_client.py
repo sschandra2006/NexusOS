@@ -49,7 +49,11 @@ class LlamaCppClient:
 
     @property
     def base_url(self) -> str:
-        return str(getattr(self.settings, "llamacpp_base_url", "http://127.0.0.1:8081")).rstrip("/")
+        raw = str(getattr(self.settings, "llamacpp_base_url", "http://127.0.0.1:8081")).rstrip("/")
+        # Normalize trailing /v1 so OpenAI-style URLs (e.g. http://localhost:8080/v1) never hit /v1/v1 or /v1/health
+        if raw.lower().endswith("/v1"):
+            raw = raw[:-3].rstrip("/")
+        return raw
 
     @property
     def binary_path(self) -> Path:
@@ -320,3 +324,10 @@ class LlamaCppClient:
             "cache_v": str(getattr(self.settings, "llamacpp_cache_v", "q8_0")),
             "num_ctx": int(getattr(self.settings, "llamacpp_num_ctx", 2048)),
         }
+
+    def close(self) -> None:
+        try:
+            self._http.close()
+        except Exception:
+            pass
+        self.stop(only_if_idle_sec=0.0)

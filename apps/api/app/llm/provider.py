@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 import httpx
 
 from app.core.config import Settings
@@ -107,11 +107,92 @@ class LLMProvider:
         self._managed_ollama_proc: Optional[subprocess.Popen] = None
         self.last_ollama_used_at: float = 0.0
         self._ollama_alive_checked_at: float = 0.0
+        self._meshpool_checked_at: float = 0.0
+        self._meshpool_online: bool = False
+        self._gemini_client: Any = None
+        self._gemini_client_key: str = ""
+        self._openai_client: Any = None
+        self._openai_client_cfg: tuple[str, str] = ("", "")
         self.ollama_idle_stop_sec: float = 600.0  # Stop lazy ollama serve after 10 min idle
         self._http = httpx.Client(
             timeout=httpx.Timeout(35.0, connect=2.0),
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
         )
+
+    def close(self) -> None:
+        try:
+            self._http.close()
+        except Exception:
+            pass
+        try:
+            self.llamacpp.close()
+        except Exception:
+            pass
+
+    def _meshpool_v1_url(self) -> str:
+        raw = str(getattr(self.settings, "meshpool_base_url", "http://localhost:8080/v1") or "").strip().rstrip("/")
+        if not raw:
+            return ""
+        return raw if raw.lower().endswith("/v1") else f"{raw}/v1"
+
+    def meshpool_is_online(self, timeout: float = 0.5, use_cache: bool = True) -> bool:
+        if not bool(getattr(self.settings, "meshpool_enabled", False)):
+            return False
+        v1 = self._meshpool_v1_url()
+        if not v1:
+            return False
+        now = time.monotonic()
+        if use_cache and self._meshpool_checked_at > 0 and (now - self._meshpool_checked_at) < 12.0:
+            return self._meshpool_online
+        headers: Dict[str, str] = {}
+        key = str(getattr(self.settings, "meshpool_api_key", "") or "").strip()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        try:
+            r = self._http.get(f"{v1}/models", headers=headers, timeout=timeout)
+            ok = r.status_code == 200
+        except Exception:
+            ok = False
+        self._meshpool_checked_at = now
+        self._meshpool_online = ok
+        return ok
+
+    def _meshpool_chat_completion(
+        self,
+        messages: List[Dict[str, object]],
+        *,
+        tools: Optional[List[Dict[str, object]]] = None,
+        json_schema: Optional[Dict[str, object]] = None,
+        temperature: float = 0.2,
+        max_tokens: int = 360,
+        timeout: float = 30.0,
+    ) -> Optional[Dict[str, object]]:
+        v1 = self._meshpool_v1_url()
+        if not v1:
+            return None
+        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        key = str(getattr(self.settings, "meshpool_api_key", "") or "").strip()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        payload: Dict[str, object] = {
+            "model": (getattr(self.settings, "meshpool_model", "") or self.settings.ollama_model or "default").strip(),
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        if json_schema is not None:
+            from app.llm.schemas import schema_to_openai_response_format
+
+            payload["response_format"] = schema_to_openai_response_format(json_schema)
+        resp = self._http.post(f"{v1}/chat/completions", json=payload, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        choices = resp.json().get("choices") or []
+        msg = choices[0].get("message") if choices else None
+        return msg if isinstance(msg, dict) else None
 
     def _is_ollama_online(self, timeout: float = 0.8, use_cache: bool = False) -> bool:
         now = time.monotonic()
@@ -182,19 +263,25 @@ class LLMProvider:
     def ollama_runtime_status(self) -> Dict[str, object]:
         online = self._is_ollama_online(timeout=0.6)
         loaded_models: List[str] = []
+        loaded_model_details: List[Dict[str, object]] = []
         if online:
             base = self.settings.ollama_base_url.rstrip("/")
             try:
                 with httpx.Client(timeout=0.8) as client:
                     r = client.get(f"{base}/api/ps")
                     if r.status_code == 200:
-                        loaded_models = [m.get("name", "") for m in r.json().get("models", []) if m.get("name")]
+                        for m in r.json().get("models", []):
+                            name = str(m.get("name") or "")
+                            if name:
+                                loaded_models.append(name)
+                                loaded_model_details.append({"name": name, "size_vram": int(m.get("size_vram") or 0)})
             except Exception:
                 pass
         idle_sec = round(max(0.0, time.monotonic() - self.last_ollama_used_at), 1) if self.last_ollama_used_at > 0 else 0.0
         return {
             "ollama_online": online,
             "loaded_models": loaded_models,
+            "loaded_model_details": loaded_model_details,
             "managed_by_api": self._managed_ollama_proc is not None and self._managed_ollama_proc.poll() is None,
             "idle_seconds": idle_sec,
             "idle_stop_sec": self.ollama_idle_stop_sec,
@@ -230,6 +317,8 @@ class LLMProvider:
         choice = (self.settings.nexus_llm_provider or "auto").lower()
         if choice != "auto":
             return choice
+        if bool(getattr(self.settings, "meshpool_enabled", False)) and self.meshpool_is_online(use_cache=True):
+            return "meshpool"
         if self.settings.gemini_api_key:
             return "gemini"
         if getattr(self.settings, "groq_api_key", ""):
@@ -264,6 +353,11 @@ class LLMProvider:
             "gemini_configured": str(bool(self.settings.gemini_api_key)).lower(),
             "groq_configured": str(bool(getattr(self.settings, "groq_api_key", ""))).lower(),
             "openai_configured": str(bool(self.settings.openai_api_key)).lower(),
+            "meshpool_enabled": str(bool(getattr(self.settings, "meshpool_enabled", False))).lower(),
+            "meshpool_url": self._meshpool_v1_url(),
+            "meshpool_online": str(self._meshpool_online).lower(),
+            "llamacpp_url": self.llamacpp.base_url,
+            "llamacpp_configured": str(bool(self.llamacpp._binary_exists() and self.llamacpp._model_exists())).lower(),
             "ollama_url": self.settings.ollama_base_url,
             "ollama_model": (self.settings.ollama_model or "").strip(),
         }
@@ -284,6 +378,14 @@ class LLMProvider:
                 "text": "Strict Gemini mode is enabled, but GEMINI_API_KEY is not configured. Configure it in Windows Credential Manager or personal/secrets/.env.local.",
             }
         try:
+            if provider == "meshpool":
+                msgs: List[Dict[str, object]] = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [
+                    {"role": "user", "content": prompt}
+                ]
+                msg = self._meshpool_chat_completion(msgs, temperature=0.3, max_tokens=360, timeout=30.0)
+                if msg and str(msg.get("content") or "").strip():
+                    return {"provider": "meshpool", "text": strip_reasoning_leak(str(msg["content"]).strip())}
+                raise RuntimeError("MeshPool endpoint unavailable or returned empty response.")
             if provider == "gemini" and self.settings.gemini_api_key:
                 text = self._call_gemini(prompt, system_prompt)
                 return {"provider": "gemini", "text": text}
@@ -318,16 +420,11 @@ class LLMProvider:
                 }
 
         # Automatic secondary fallback only when strict Gemini mode is OFF
-        if not self.settings.nexus_strict_gemini and provider == "llamacpp" and self.settings.ollama_base_url:
+        if not self.settings.nexus_strict_gemini and provider in {"llamacpp", "meshpool", "groq"} and self.settings.ollama_base_url:
             try:
                 return {"provider": "ollama", "text": self._call_ollama(prompt, system_prompt)}
             except Exception as exc:
-                logger.warning("Local Ollama fallback after llama-server failed: %s", redact_secrets(str(exc)))
-        if not self.settings.nexus_strict_gemini and provider == "groq" and self.settings.ollama_base_url:
-            try:
-                return {"provider": "ollama", "text": self._call_ollama(prompt, system_prompt)}
-            except Exception as exc:
-                logger.warning("Local Ollama fallback after Groq failed: %s", redact_secrets(str(exc)))
+                logger.warning("Local Ollama fallback after %s failed: %s", provider, redact_secrets(str(exc)))
         if not self.settings.nexus_strict_gemini and provider == "ollama":
             if self.settings.gemini_api_key:
                 try:
@@ -350,12 +447,14 @@ class LLMProvider:
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=self.settings.gemini_api_key)
+        if self._gemini_client is None or self._gemini_client_key != self.settings.gemini_api_key:
+            self._gemini_client = genai.Client(api_key=self.settings.gemini_api_key)
+            self._gemini_client_key = self.settings.gemini_api_key
         config = types.GenerateContentConfig(
             system_instruction=system_prompt or None,
             temperature=0.3,
         )
-        response = client.models.generate_content(
+        response = self._gemini_client.models.generate_content(
             model=self.settings.gemini_model,
             contents=prompt,
             config=config,
@@ -388,17 +487,35 @@ class LLMProvider:
     def _call_openai(self, prompt: str, system_prompt: str) -> str:
         from openai import OpenAI
 
-        client = OpenAI(api_key=self.settings.openai_api_key)
+        base_url = str(getattr(self.settings, "openai_base_url", "") or "").strip()
+        cfg = (self.settings.openai_api_key, base_url)
+        if self._openai_client is None or self._openai_client_cfg != cfg:
+            kwargs: Dict[str, Any] = {"api_key": self.settings.openai_api_key}
+            if base_url:
+                kwargs["base_url"] = base_url
+            self._openai_client = OpenAI(**kwargs)
+            self._openai_client_cfg = cfg
         messages: List[Dict[str, str]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
-        resp = client.chat.completions.create(
+        resp = self._openai_client.chat.completions.create(
             model=self.settings.openai_model,
             messages=messages,
             temperature=0.3,
         )
         return (resp.choices[0].message.content or "").strip()
+
+    def _ollama_options(self, *, temperature: float, num_predict: int, num_ctx: int | None = None) -> Dict[str, object]:
+        opts: Dict[str, object] = {
+            "temperature": temperature,
+            "num_predict": num_predict,
+            "num_ctx": int(num_ctx if num_ctx is not None else getattr(self.settings, "ollama_num_ctx", 2048)),
+        }
+        num_gpu = int(getattr(self.settings, "ollama_num_gpu", -1))
+        if num_gpu >= 0:
+            opts["num_gpu"] = num_gpu
+        return opts
 
     def chat_with_tools(
         self,
@@ -407,24 +524,26 @@ class LLMProvider:
         timeout: float = 25.0,
         stop_event: Optional[threading.Event] = None,
     ) -> Optional[Dict[str, object]]:
-        """Native tool-calling turn via optional Groq Free Tier, opt-in llama-server, or local Ollama."""
+        """Native tool-calling turn via MeshPool, Groq Free Tier, opt-in llama-server, or local Ollama."""
         prov = self.active_provider()
-        if prov == "llamacpp":
-            msg = self.llamacpp.chat_completion(
-                messages=messages,
-                tools=tools,
-                temperature=0.0,
-                max_tokens=240,
-                cache_prompt=True,
-                slot_id=0,
-                stream_stop_event=stop_event,
-                timeout=timeout,
-            )
-            if msg is not None:
-                return msg
+        if prov == "meshpool":
+            try:
+                msg = self._meshpool_chat_completion(
+                    messages=messages,
+                    tools=tools,
+                    temperature=0.0,
+                    max_tokens=320,
+                    timeout=timeout,
+                )
+                if msg is not None:
+                    return msg
+            except Exception as exc:
+                logger.warning("chat_with_tools failed (meshpool): %s", redact_secrets(str(exc)))
+                self._meshpool_online = False
+                self._meshpool_checked_at = time.monotonic()
             if self.settings.nexus_strict_gemini:
                 return None
-            prov = "ollama"
+            prov = "llamacpp" if (self.llamacpp._binary_exists() and self.llamacpp._model_exists()) else "ollama"
         if prov == "groq" and getattr(self.settings, "groq_api_key", ""):
             if stop_event is not None and stop_event.is_set():
                 return None
@@ -484,11 +603,7 @@ class LLMProvider:
                 "stream": False,
                 "think": False,
                 "keep_alive": getattr(self.settings, "ollama_keep_alive", "2m"),
-                "options": {
-                    "temperature": 0.0,
-                    "num_predict": 240,
-                    "num_ctx": int(getattr(self.settings, "ollama_num_ctx", 2048)),
-                },
+                "options": self._ollama_options(temperature=0.0, num_predict=240),
             }
             resp = self._http.post(f"{base}/api/chat", json=payload, timeout=timeout)
             resp.raise_for_status()
@@ -506,10 +621,28 @@ class LLMProvider:
         prompt: str,
         system_prompt: str = "Output strict JSON only.",
         json_schema: Optional[Dict[str, object]] = None,
+        model_override: Optional[str] = None,
+        max_tokens: int = 160,
     ) -> Optional[str]:
         """Single fast non-thinking JSON call (schema-constrained on Ollama / llama.cpp)."""
         provider = self.active_provider()
         try:
+            if provider == "meshpool":
+                m_msgs: List[Dict[str, object]] = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [
+                    {"role": "user", "content": prompt}
+                ]
+                m_msg = self._meshpool_chat_completion(
+                    messages=m_msgs,
+                    json_schema=json_schema,
+                    temperature=0.0,
+                    max_tokens=200,
+                    timeout=18.0,
+                )
+                if m_msg and str(m_msg.get("content") or "").strip():
+                    return str(m_msg["content"]).strip()
+                if self.settings.nexus_strict_gemini:
+                    return None
+                provider = "llamacpp" if (self.llamacpp._binary_exists() and self.llamacpp._model_exists()) else "ollama"
             if provider == "gemini" and self.settings.gemini_api_key:
                 return self._call_gemini(prompt, system_prompt)
             if provider == "groq" and getattr(self.settings, "groq_api_key", ""):
@@ -556,7 +689,7 @@ class LLMProvider:
                     messages=l_msgs,
                     json_schema=json_schema,
                     temperature=0.0,
-                    max_tokens=160,
+                    max_tokens=max_tokens,
                     cache_prompt=True,
                     slot_id=0,
                     timeout=20.0,
@@ -568,7 +701,7 @@ class LLMProvider:
                 if not self.ensure_ollama_running(timeout_sec=20.0):
                     return None
                 base = self.settings.ollama_base_url.rstrip("/")
-                model_name = (self.settings.ollama_model or "").strip()
+                model_name = (model_override or self.settings.ollama_model or "").strip()
                 messages: List[Dict[str, str]] = []
                 if system_prompt:
                     messages.append({"role": "system", "content": system_prompt})
@@ -580,11 +713,11 @@ class LLMProvider:
                     "format": json_schema if json_schema is not None else "json",
                     "think": False,
                     "keep_alive": getattr(self.settings, "ollama_keep_alive", "2m"),
-                    "options": {
-                        "temperature": 0.0,
-                        "num_predict": 160,
-                        "num_ctx": min(2048, int(getattr(self.settings, "ollama_num_ctx", 2048))),
-                    },
+                    "options": self._ollama_options(
+                        temperature=0.0,
+                        num_predict=max_tokens,
+                        num_ctx=min(2048, int(getattr(self.settings, "ollama_num_ctx", 2048))),
+                    ),
                 }
                 resp = self._http.post(f"{base}/api/chat", json=payload, timeout=20.0)
                 resp.raise_for_status()
@@ -620,11 +753,7 @@ class LLMProvider:
                 "stream": False,
                 "think": bool(think),
                 "keep_alive": getattr(self.settings, "ollama_keep_alive", "2m"),
-                "options": {
-                    "temperature": 0.3,
-                    "num_predict": 320 if not think else 900,
-                    "num_ctx": int(getattr(self.settings, "ollama_num_ctx", 2048)),
-                },
+                "options": self._ollama_options(temperature=0.3, num_predict=320 if not think else 900),
             }
             resp = self._http.post(f"{base}/api/chat", json=payload, timeout=35.0 if not think else 60.0)
             resp.raise_for_status()
@@ -640,11 +769,7 @@ class LLMProvider:
                 "prompt": full_prompt,
                 "stream": False,
                 "keep_alive": getattr(self.settings, "ollama_keep_alive", "2m"),
-                "options": {
-                    "temperature": 0.3,
-                    "num_predict": 360,
-                    "num_ctx": int(getattr(self.settings, "ollama_num_ctx", 2048)),
-                },
+                "options": self._ollama_options(temperature=0.3, num_predict=360),
             }
             resp = self._http.post(f"{base}/api/generate", json=payload, timeout=35.0)
             resp.raise_for_status()
@@ -664,19 +789,22 @@ class LLMProvider:
         base = self.settings.ollama_base_url.rstrip("/")
         unloaded: List[str] = []
         try:
-            with httpx.Client(timeout=5.0) as client:
-                tags_resp = client.get(f"{base}/api/ps")
-                models = [
-                    m.get("name", "")
-                    for m in (tags_resp.json().get("models", []) if tags_resp.status_code == 200 else [])
-                    if m.get("name")
-                ]
-                if not models and self.settings.ollama_model:
-                    models = [self.settings.ollama_model]
-                for name in models:
-                    r = client.post(f"{base}/api/generate", json={"model": name, "keep_alive": 0, "prompt": ""})
-                    if r.status_code == 200:
-                        unloaded.append(name)
+            tags_resp = self._http.get(f"{base}/api/ps", timeout=5.0)
+            models = [
+                m.get("name", "")
+                for m in (tags_resp.json().get("models", []) if tags_resp.status_code == 200 else [])
+                if m.get("name")
+            ]
+            if not models and self.settings.ollama_model:
+                models = [self.settings.ollama_model]
+            for name in models:
+                r = self._http.post(
+                    f"{base}/api/generate",
+                    json={"model": name, "keep_alive": 0, "prompt": ""},
+                    timeout=5.0,
+                )
+                if r.status_code == 200:
+                    unloaded.append(name)
         except Exception as exc:
             return {"ok": False, "unloaded": unloaded, "error": redact_secrets(str(exc))}
         return {"ok": True, "unloaded": unloaded}

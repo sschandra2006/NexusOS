@@ -125,13 +125,20 @@ class SkillOpsEngine:
         )
         md_path.write_text(content, encoding="utf-8")
 
-    def _save(self) -> None:
-        self.index_path.write_text(
+    def _save(self, changed_skill_id: Optional[str] = None) -> None:
+        import os
+
+        tmp = self.index_path.with_suffix(".json.tmp")
+        tmp.write_text(
             json.dumps(list(self._skills.values()), indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
-        for skill in self._skills.values():
-            self._write_skill_md(skill)
+        os.replace(tmp, self.index_path)
+        if changed_skill_id and changed_skill_id in self._skills:
+            self._write_skill_md(self._skills[changed_skill_id])
+        else:
+            for skill in self._skills.values():
+                self._write_skill_md(skill)
 
     def _load_or_seed(self) -> None:
         if self.index_path.exists():
@@ -172,8 +179,10 @@ class SkillOpsEngine:
         active = [s for s in self.list_skills() if s.get("status") == "active"]
         return active[:limit]
 
-    def retrieve(self, query: str, top_k: int = 2) -> List[Dict[str, Any]]:
-        """Retrieve best matching active skills using fast lexical attention (0 MB VRAM)."""
+    def retrieve(self, query: str, top_k: int = 2, min_score: float = 0.18) -> List[Dict[str, Any]]:
+        """Retrieve best matching active skills using raw lexical cosine similarity (0 MB VRAM)."""
+        from app.decision.attention import similarity_scores
+
         active = [s for s in self._skills.values() if s.get("status") == "active"]
         if not active or not (query or "").strip():
             return []
@@ -186,12 +195,9 @@ class SkillOpsEngine:
             ])
             for s in active
         ]
-        scores = attention_scores(query, docs)
+        scores = similarity_scores(query, docs)
         ranked = sorted(zip(active, scores), key=lambda pair: pair[1], reverse=True)
-        out = []
-        for s, sc in ranked[:top_k]:
-            out.append({**s, "score": round(float(sc), 4)})
-        return out
+        return [{**s, "score": round(float(sc), 4)} for s, sc in ranked[:top_k] if sc >= min_score]
 
     def record_outcome(
         self,
@@ -248,7 +254,7 @@ class SkillOpsEngine:
             if skill["consecutive_failures"] >= 2:
                 skill["status"] = "degraded"
 
-        self._save()
+        self._save(changed_skill_id=sid)
         return skill
 
     def delete_skill(self, skill_id: str) -> bool:

@@ -63,10 +63,16 @@ export function App() {
   }, []);
 
   const llmLoaded = (hw?.ollama?.loaded_models || []).length > 0;
+  const llamaOnline = Boolean(hw?.llamacpp?.online);
+  const meshOnline = Boolean(hw?.meshpool?.online);
   const whisperLoaded = Boolean(hw?.whisper?.loaded);
-  const anyLoaded = llmLoaded || whisperLoaded;
-  const hwLabel = llmLoaded
-    ? `${hw.ollama.loaded_models[0]} · ~2.2 GB VRAM`
+  const anyLoaded = llmLoaded || llamaOnline || whisperLoaded;
+  const hwLabel = meshOnline
+    ? `MeshPool · ${hw?.meshpool?.model || 'Online'}`
+    : llmLoaded
+    ? `${hw.ollama.loaded_models[0]} · Loaded`
+    : llamaOnline
+    ? 'llama.cpp · Active'
     : whisperLoaded
     ? 'STT RAM · 0 MB VRAM'
     : '0 MB VRAM · Idle';

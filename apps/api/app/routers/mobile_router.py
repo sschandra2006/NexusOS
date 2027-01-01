@@ -10,17 +10,12 @@ Attention Context Pruner -> Laya System 1 -> Policy Gate -> System 2 (qwen2.5:3b
 
 import socket
 from typing import Any, Dict, List
+from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from app.deps import AppContainer, get_container, get_session
-from app.graph.planner import is_multistep_browser_command
-from app.live.local_actions import (
-    classify_action_with_ollama,
-    execute_safe_local_action,
-    parse_safe_local_action,
-)
 from app.live.local_voice import detect_local_models
 from app.models.db import ApprovalItem, ChatMessage, RemoteCommand, utc_now_iso
 from app.voice.stt import clean_dictation_text, unload_whisper
@@ -126,10 +121,23 @@ def relay_config(
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
     url = payload.relay_url.strip().rstrip("/")
-    if url and not url.startswith(("https://", "http://")):
-        raise HTTPException(status_code=400, detail="Relay URL must start with https:// or http://.")
+    if url:
+        parsed = urlparse(url)
+        is_local = (parsed.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and is_local):
+            raise HTTPException(
+                status_code=400,
+                detail="Relay URL must use https:// (plain http:// is only allowed for localhost testing).",
+            )
+    poll_sec = max(10, min(300, int(payload.poll_sec or 20)))
     container.settings.nexus_relay_url = url
-    container.settings.nexus_relay_poll_sec = max(10, min(300, int(payload.poll_sec or 20)))
+    container.settings.nexus_relay_poll_sec = poll_sec
+    cfg = container.vault.read_json("config.json", {})
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg["nexus_relay_url"] = url
+    cfg["nexus_relay_poll_sec"] = poll_sec
+    container.vault.write_json("config.json", cfg)
     if payload.relay_token.strip():
         container.secrets.keyring.set_secret("nexus_relay_token", payload.relay_token.strip())
         container.settings.nexus_relay_token = payload.relay_token.strip()
@@ -235,7 +243,15 @@ def internal_unload_model(request: Request, container: AppContainer = Depends(ge
         raise HTTPException(status_code=403, detail="Localhost only.")
     container.desktop.emergency_stop("desktop_app_shutdown")
     unload_whisper(only_if_idle_sec=0.0)
+    try:
+        from app.voice.stt_onnx import unload_onnx_stt
+
+        unload_onnx_stt(only_if_idle_sec=0.0)
+    except Exception:
+        pass
     ollama_stopped = container.llm.stop_managed_ollama(only_if_idle_sec=0.0)
+    if hasattr(container.llm, "stop_managed_llamacpp"):
+        container.llm.stop_managed_llamacpp(only_if_idle_sec=0.0)
     res = container.llm.unload_ollama() if not ollama_stopped else {"ok": True, "unloaded": ["stopped_process"]}
     return {"ok": True, "ollama_stopped": ollama_stopped, **res}
 
@@ -251,7 +267,15 @@ def internal_shutdown(request: Request, container: AppContainer = Depends(get_co
         raise HTTPException(status_code=403, detail="Localhost only.")
     container.desktop.emergency_stop("floating_mic_close")
     unload_whisper(only_if_idle_sec=0.0)
+    try:
+        from app.voice.stt_onnx import unload_onnx_stt
+
+        unload_onnx_stt(only_if_idle_sec=0.0)
+    except Exception:
+        pass
     container.llm.stop_managed_ollama(only_if_idle_sec=0.0)
+    if hasattr(container.llm, "stop_managed_llamacpp"):
+        container.llm.stop_managed_llamacpp(only_if_idle_sec=0.0)
     signaled = False
     if sys.platform == "win32":
         EVENT_MODIFY_STATE = 0x0002

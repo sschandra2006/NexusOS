@@ -19,7 +19,8 @@ import ctypes
 import http.client
 import io
 import json
-import shutil
+import os
+import queue
 import subprocess
 import sys
 import threading
@@ -28,12 +29,15 @@ import urllib.request
 import wave
 from pathlib import Path
 from typing import Optional, Tuple
+from urllib.parse import urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POS_FILE = REPO_ROOT / "personal" / "voice" / "mic_pos.json"
 MIC_DEVICE_FILE = REPO_ROOT / "personal" / "voice" / "mic_device.json"
 VOICE_LOG_FILE = REPO_ROOT / "personal" / "logs" / "voice.log"
-API_BASE = "http://127.0.0.1:8000"
+_API_PORT = int(os.environ.get("NEXUS_API_PORT") or "8000")
+API_BASE = f"http://127.0.0.1:{_API_PORT}"
+MAX_RECORD_SECONDS = 30.0
 QUIT_EVENT_NAME = "Local\\NEXUS_Desktop_Quit"
 
 
@@ -451,6 +455,8 @@ def _record_until_silence(
                         break
                 else:
                     frames.append(chunk)
+                    if (now - started) > MAX_RECORD_SECONDS:
+                        break
                     if rms > speech_thresh:
                         last_speech = now
                     elif (now - last_speech) > 1.4:
@@ -518,7 +524,8 @@ def _abort_active_http() -> None:
 
 
 def _http_post_json_or_raw(path: str, body: bytes, content_type: str, timeout: float) -> dict:
-    conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=timeout)
+    parsed = urlparse(API_BASE)
+    conn = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 8000, timeout=timeout)
     with _ACTIVE_CONN_LOCK:
         _ACTIVE_CONN["conn"] = conn
     try:
@@ -871,7 +878,8 @@ def main() -> None:
                 return
             ui["state"] = "idle"
             ui["level"] = 0.0
-            root.after(0, lambda: (_draw(), _show_toast(f"Error: {exc}", ms=4500)))
+            err_msg = str(exc)
+            root.after(0, lambda msg=err_msg: (_draw(), _show_toast(f"Error: {msg}", ms=4500)))
         finally:
             if gen_id == task_gen["id"]:
                 busy["on"] = False
@@ -879,12 +887,9 @@ def main() -> None:
                 rec_stop.clear()
 
     def _do_hide_pill() -> None:
-        """Hide the floating mic pill and free VRAM while keeping Alt+Space active."""
+        """Hide the floating mic pill while keeping Alt+Space and background models responsive."""
         _show_toast("Hiding mic — press Alt+Space anytime to reopen.", ms=0)
-        def _bg():
-            _unload_models()
-            root.after(150, root.destroy)
-        threading.Thread(target=_bg, daemon=True).start()
+        root.after(120, root.destroy)
 
     def _do_close() -> None:
         _show_toast("Closing NEXUS & freeing VRAM...", ms=0)

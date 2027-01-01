@@ -208,6 +208,16 @@ class CommandOrchestrator:
             self.container.vault.append_audit("local_action_blocked", {"reason": msg[:200], "route": harness_res.final_route})
             return _done(reply, "policy_gate", "blocked", harness_res.final_route, trace)
 
+        # Enforce confirm risk tier for elevated/state-changing local launches (e.g., bare "open powershell")
+        if harness_res.decision.risk_tier == "confirm" and action is not None and action.get("kind") in {"open_desktop_app", "open_app"}:
+            reason = harness_res.decision.reason or "This action requires explicit user confirmation."
+            reply = f"Confirmation required before executing: {reason}"
+            self.container.vault.append_audit(
+                "local_action_confirm_required",
+                {"kind": action.get("kind"), "label": action.get("label", ""), "reason": reason[:200]},
+            )
+            return _done(reply, "policy_gate", "confirm_required", "confirm_gate", trace)
+
         # 1a. DeskDive-inspired Addressability gate: reject garbled trailing mic fragments quickly
         if source in {"desktop_mic", "voice"} and is_unaddressable_fragment(cmd):
             return _done(
@@ -224,10 +234,10 @@ class CommandOrchestrator:
         cmd_clean_low = cmd.lower()
         if allow_gui_actions and is_browser_active and _BROWSER_READ_RE.search(cmd_clean_low):
             agent_loop = getattr(self.container, "agent_loop", None)
-            if allow_agent_loop and agent_loop is not None and getattr(self.container.settings, "nexus_agent_loop_enabled", False) and self.container.llm.active_provider() in {"ollama", "groq", "llamacpp"}:
+            if allow_agent_loop and agent_loop is not None and getattr(self.container.settings, "nexus_agent_loop_enabled", False) and self.container.llm.active_provider() in {"ollama", "groq", "llamacpp", "meshpool"}:
                 loop_res = agent_loop.run(command=cmd, active_hwnd=active_hwnd, active_title=active_title, mode=mode, stop_event=stop_event)
                 if loop_res.get("status") != "skipped":
-                    return _done(str(loop_res.get("reply") or "Done."), str(loop_res.get("provider") or "agent_loop_ollama"), str(loop_res.get("status") or "completed"), "agent_loop", trace, graph_run={"steps": loop_res.get("steps") or [], "status": loop_res.get("status"), "final_url": loop_res.get("final_url", "")})
+                    return _done(str(loop_res.get("reply") or "Done."), str(loop_res.get("provider") or "agent_loop"), str(loop_res.get("status") or "completed"), "agent_loop", trace, graph_run={"steps": loop_res.get("steps") or [], "status": loop_res.get("status"), "final_url": loop_res.get("final_url", "")})
             return _done("Browser page-read requires the agent loop with Chrome CDP attached.", "browser_read", "completed", "agent_loop", trace)
 
         # 1c. Pure informational / writing guard (never hijack "how do I open notepad" or "write an email about opening github")
@@ -244,6 +254,31 @@ class CommandOrchestrator:
         else:
             allow_gui_actions_for_turn = allow_gui_actions
 
+        # 1d. Feature-flagged L3 single-model action dispatcher (`nexus-action:1.5b-r4` + L2 guardrails)
+        if (
+            getattr(self.container.settings, "nexus_dispatcher_enabled", False)
+            and harness_res.final_route != "chat_draft"
+            and not multistep_browser
+        ):
+            from app.core.dispatcher import dispatch_command_json
+
+            disp = dispatch_command_json(
+                self.container,
+                cmd,
+                dry_run=not allow_gui_actions_for_turn,
+                channel="remote" if source in {"mobile", "relay"} else "local",
+            )
+            st = "blocked" if disp.get("blocked") else ("clarify" if disp.get("needs_clarify") else ("completed" if disp.get("ok") else "failed"))
+            if disp.get("ok") or disp.get("blocked"):
+                return _done(
+                    str(disp.get("reply") or "Done."),
+                    str(disp.get("backend") or "dispatcher_r4"),
+                    st,
+                    str(disp.get("mode") or "dispatcher"),
+                    trace,
+                    action_result=disp,
+                )
+
         # 2. Native in-app actions (agy CLI/UI, doc/image gen, media/YouTube, tab/window nav, UIA click, safe hotkeys, typing)
         if allow_gui_actions_for_turn:
             from app.desktop.app_agent import execute_in_app_command, parse_in_app_command
@@ -255,7 +290,7 @@ class CommandOrchestrator:
                     active_hwnd=active_hwnd,
                     active_title=active_title,
                     llm=self.container.llm,
-                    browser_engine=getattr(self.container, "browser", None),
+                    browser_engine=getattr(self.container, "browser_engine", None),
                 )
                 sid = "agy_dispatch" if in_app.get("kind") == "agy_task" else "in_app_control"
                 self.container.skills.record_outcome(
@@ -387,7 +422,7 @@ class CommandOrchestrator:
             and agent_loop is not None
             and getattr(self.container.settings, "nexus_agent_loop_enabled", False)
             and (multistep_browser or browser_needs_agent or compound_office or harness_res.final_route in {"local_action", "desktop_control"})
-            and self.container.llm.active_provider() in {"ollama", "groq", "llamacpp"}
+            and self.container.llm.active_provider() in {"ollama", "groq", "llamacpp", "meshpool"}
         ):
             loop_res = agent_loop.run(
                 command=cmd,
@@ -399,7 +434,7 @@ class CommandOrchestrator:
             if loop_res.get("status") != "skipped":
                 st = str(loop_res.get("status") or "completed")
                 reply = str(loop_res.get("reply") or "Done.")
-                loop_prov = str(loop_res.get("provider") or "agent_loop_ollama")
+                loop_prov = str(loop_res.get("provider") or "agent_loop")
                 loop_steps = [str(s.get("label") or "") for s in (loop_res.get("steps") or [])]
                 if loop_res.get("ok") and st == "completed" and loop_steps:
                     self.container.task_cache.record_success(
@@ -497,7 +532,7 @@ class CommandOrchestrator:
             fallback_text=f"Received command: '{cmd}'. Local Ollama ({self.container.settings.ollama_model}) is currently unreachable or returned no text.",
         )
         reply_text = (res.get("text") or "").strip() or f"No action executed for '{cmd}'."
-        if res["provider"] in {"ollama", "groq", "gemini", "openai"} and (res.get("text") or "").strip():
+        if res["provider"] in {"ollama", "llamacpp", "meshpool", "groq", "gemini", "openai"} and (res.get("text") or "").strip():
             self.container.task_cache.record_success(
                 command=cmd,
                 provider=res["provider"],

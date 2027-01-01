@@ -294,6 +294,7 @@ def main():
     last_title = ""
     last_url = ""
     failed_msg = ""
+    idx = -1
 
     try:
         for idx, step in enumerate(STEPS):
@@ -337,7 +338,7 @@ def main():
                             continue
                         txt = (item.inner_text() or "").lower()
                         href = (item.get_attribute("href") or "").lower()
-                        if not q_compact or q_compact in txt.replace(" ", "") or q_compact in href.replace(" ", "") or i == 0:
+                        if not q_compact or q_compact in txt.replace(" ", "") or q_compact in href.replace(" ", ""):
                             try:
                                 item.click(timeout=6000)
                             except Exception:
@@ -373,9 +374,11 @@ def main():
                         page.wait_for_timeout(500)
                     emit({{"kind": "step", "idx": idx, "status": "passed", "detail": f"Opened {{tab_name}} tab ({{page.url[:60]}})"}})
                 except Exception:
-                    if "/@" in page.url and "/videos" not in page.url:
+                    if "/@" in page.url:
+                        slug = tab_name.strip().lower() or "videos"
                         base_ch = page.url.rstrip("/").split("?")[0]
-                        page.goto(f"{{base_ch}}/videos", wait_until="domcontentloaded", timeout=20000)
+                        if not base_ch.endswith(f"/{{slug}}"):
+                            page.goto(f"{{base_ch}}/{{slug}}", wait_until="domcontentloaded", timeout=20000)
                         try:
                             page.locator("ytd-rich-grid-media a#video-title-link").first.wait_for(state="visible", timeout=6000)
                         except Exception:
@@ -489,7 +492,9 @@ def main():
         emit({{"kind": "done", "status": "failed", "url": last_url, "title": last_title, "message": failed_msg[:240]}})
         return
 
-    # Keep browser open so user can watch the video smoothly until they close Chrome
+    # Keep browser open ONLY when we launched Chrome ourselves; exit immediately on reused CDP sessions!
+    if not owns_browser:
+        return
     while True:
         try:
             if not ctx.pages:

@@ -42,6 +42,7 @@ SAFE_HOTKEYS = {
     "alt+tab",
     "enter",
     "escape",
+    "esc",
     "tab",
     "backspace",
     "up",
@@ -475,8 +476,15 @@ def transform_crop_to_screen(
     crop_rect: Dict[str, int],
     monitor_origin: Tuple[int, int] = (0, 0),
     dpi_scale: float = 1.0,
+    *,
+    is_physical_px: bool = False,
 ) -> Dict[str, int]:
-    """Transform crop-relative normalized [0,1] coords to absolute DPI-aware screen coordinates."""
+    """Transform crop-relative normalized [0,1] coords to absolute DPI-aware screen coordinates.
+
+    By default ``crop_rect`` is assumed to be in logical (DIP) coordinates and is scaled by
+    ``dpi_scale``. Pass ``is_physical_px=True`` when ``crop_rect`` is already in physical pixels
+    to avoid double-scaling.
+    """
     if not (0.0 <= norm_x <= 1.0 and 0.0 <= norm_y <= 1.0):
         raise ValueError("Normalized coordinates must be in [0, 1].")
     if dpi_scale <= 0:
@@ -488,9 +496,10 @@ def transform_crop_to_screen(
     left = int(crop_rect.get("left", 0))
     top = int(crop_rect.get("top", 0))
     ox, oy = monitor_origin
+    scale = 1.0 if is_physical_px else dpi_scale
     return {
-        "x": ox + round((left + norm_x * width) * dpi_scale),
-        "y": oy + round((top + norm_y * height) * dpi_scale),
+        "x": ox + round((left + norm_x * width) * scale),
+        "y": oy + round((top + norm_y * height) * scale),
     }
 
 
