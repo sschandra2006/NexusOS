@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, Cpu, Globe, KeyRound, Link2, Mic, ShieldAlert, Smartphone, Volume2 } from 'lucide-react';
+import { McpConnectorsPanel } from '../components/McpConnectorsPanel';
 
 export const LocalSettingsPage: React.FC = () => {
   const [models, setModels] = useState<any>(null);
@@ -457,6 +458,9 @@ export const LocalSettingsPage: React.FC = () => {
           </button>
         </form>
       </section>
+
+      {/* Native 1-Click Local MCP Connectors (Add -> Permission -> Vault -> SHA-256 Pin) */}
+      <McpConnectorsPanel />
 
       {/* Collapsible Optional Cloud Section */}
       <section className="rounded-2xl border border-white/[0.08] bg-[#0f0f12] overflow-hidden">

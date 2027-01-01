@@ -1,26 +1,29 @@
 from __future__ import annotations
 
 r"""
-L5 Safe PDF Print Tool (reuses F:\printing agent\print-agent's %PDF- validation pattern).
+L5 Safe PDF Print Tool (strict %PDF- validation + safe Ctrl+P or portable SumatraPDF spooler).
 
 Features:
 - Strict `%PDF-` magic-header + size + optional `pypdf` page-count validation (blocks fake PDFs,
   empty files, and executable payloads renamed to `.pdf`).
 - Default mode `ctrl_p`: opens PDF safely and opens Ctrl+P dialog for human confirmation.
-- Optional mode `spooler`: silent background print via `SumatraPDF.exe` (auto-detected inside
-  `F:\printing agent\print-agent\bin\SumatraPDF.exe` or PATH) ONLY when `user_confirmed_printer=True`.
+- Optional mode `spooler`: silent background print via `SumatraPDF.exe` (auto-detected via
+  `NEXUS_SUMATRA_BIN` env var, bundled `vendor/sumatra/SumatraPDF.exe`, or `PATH`) ONLY when
+  `user_confirmed_printer=True`.
 - Supports `dry_run=True` for safe testing and unit tests.
 """
 
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from app.core.config import REPO_ROOT
 from app.core.hooks import sha256_file
 
-DEFAULT_PRINT_AGENT_SUMATRA = Path(r"F:\printing agent\print-agent\bin\SumatraPDF.exe")
+BUNDLED_SUMATRA = REPO_ROOT / "vendor" / "sumatra" / "SumatraPDF.exe"
 
 
 def validate_pdf_file(file_path: Path, *, max_mb: float = 25.0, max_pages: int = 15) -> Tuple[bool, int, str]:
@@ -61,8 +64,11 @@ def validate_pdf_file(file_path: Path, *, max_mb: float = 25.0, max_pages: int =
 
 
 def find_sumatra_pdf() -> Optional[Path]:
-    if DEFAULT_PRINT_AGENT_SUMATRA.exists():
-        return DEFAULT_PRINT_AGENT_SUMATRA
+    env_bin = (os.environ.get("NEXUS_SUMATRA_BIN") or "").strip()
+    if env_bin and Path(env_bin).exists():
+        return Path(env_bin)
+    if BUNDLED_SUMATRA.exists():
+        return BUNDLED_SUMATRA
     found = shutil.which("SumatraPDF") or shutil.which("SumatraPDF.exe")
     return Path(found) if found else None
 

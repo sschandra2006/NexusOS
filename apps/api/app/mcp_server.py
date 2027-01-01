@@ -17,6 +17,7 @@ import sys
 from typing import Any, Callable, Dict, List
 from sqlmodel import Session, select
 
+from app.core.hooks import pre_prompt_hook, pre_tool_hook, reader_gate
 from app.core.security import redact_dict
 from app.deps import AppContainer, get_container
 from app.models.db import ConnectedAccount, MeetingSession
@@ -125,6 +126,34 @@ TOOL_DEFS: List[Dict[str, Any]] = [
         "name": "nexus_panic_revoke",
         "description": "EMERGENCY: Freeze all connected accounts, purge in-memory tokens, and stop active desktop runs.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "nexus_windows_list",
+        "description": "List open Windows desktop applications (read-only, no browser required).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "nexus_windows_inspect",
+        "description": "Inspect UI Automation controls of an open Windows desktop window (output wrapped as untrusted_data).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"title_query": {"type": "string"}},
+            "required": ["title_query"],
+        },
+    },
+    {
+        "name": "nexus_windows_action",
+        "description": "Focus, minimize, maximize, click, or type inside a non-elevated Windows desktop app (guarded by pre_tool_hook).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["focus", "minimize", "maximize", "restore", "click", "type_text"]},
+                "title_query": {"type": "string", "default": ""},
+                "label": {"type": "string", "default": ""},
+                "text": {"type": "string", "default": ""},
+            },
+            "required": ["action"],
+        },
     },
 ]
 
@@ -267,6 +296,36 @@ def _handle_tool(name: str, args: Dict[str, Any], container: AppContainer) -> Di
         stopped = container.desktop.emergency_stop("mcp_panic_revoke")
         container.vault.append_audit("mcp_panic_revoke", {"frozen_accounts": len(rows), **purge})
         return {"status": "frozen", "frozen_accounts": len(rows), "desktop_stopped": stopped, **purge}
+
+    if name == "nexus_windows_list":
+        from app.desktop.app_agent import execute_in_app_command
+
+        return execute_in_app_command({"kind": "list_windows"})
+
+    if name == "nexus_windows_inspect":
+        from app.desktop.app_agent import execute_in_app_command
+
+        gate = reader_gate("local_user", "nexus_windows_inspect")
+        if not gate.allowed:
+            return {"ok": False, "blocked": True, "error": gate.reason}
+        res = execute_in_app_command({"kind": "uia_inspect", "title_query": str(args.get("title_query") or "")})
+        raw_txt = json.dumps(redact_dict(res), ensure_ascii=False)
+        return {"ok": bool(res.get("ok")), "untrusted_controls": pre_prompt_hook(raw_txt, is_external_data=True).sanitized_text}
+
+    if name == "nexus_windows_action":
+        action = str(args.get("action") or "").strip().lower()
+        chk = pre_tool_hook("window_manage" if action in {"focus", "minimize", "maximize", "restore"} else "ui_act", dict(args), channel="local")
+        if not chk.allowed:
+            return {"ok": False, "blocked": True, "error": chk.reason, "error_class": chk.error_class}
+        from app.desktop.app_agent import execute_in_app_command
+
+        if action == "click":
+            payload = {"kind": "uia_click", "label": str(args.get("label") or ""), "title_query": str(args.get("title_query") or "")}
+        elif action == "type_text":
+            payload = {"kind": "type_text", "text": str(args.get("text") or ""), "title_query": str(args.get("title_query") or "")}
+        else:
+            payload = {"kind": "window_manage", "action": action, "title_query": str(args.get("title_query") or "")}
+        return execute_in_app_command(payload)
 
     raise KeyError(f"Unknown Nexus MCP tool: {name}")
 

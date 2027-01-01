@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -177,8 +177,20 @@ class AntigravityDispatchRequest(BaseModel):
 class McpServerEntryRequest(BaseModel):
     id: str
     name: str
-    command: str
+    command: str = ""
     args: List[str] = Field(default_factory=list)
     enabled: bool = False
     risk_tier: str = "high"
     description: str = ""
+    transport: Literal["stdio", "streamable_http"] = "stdio"
+    endpoint: str = ""
+    vault_key: str = ""
+    token_prefix: str = ""
+    setup_url: str = ""
+    requested_permissions: List[str] = Field(default_factory=list)
+    handoff_note: str = ""
+    env: Dict[str, str] = Field(default_factory=dict)
+
+
+class McpTokenSaveRequest(BaseModel):
+    token: str = Field(min_length=4, max_length=512)

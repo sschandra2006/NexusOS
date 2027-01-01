@@ -150,7 +150,11 @@ def test_workflow_runtime_dedupe_reader_gate_and_rate_limit(tmp_path: Path):
 def test_delegate_and_blood_browser_auth_guard(tmp_path: Path):
     reg = ProjectsRegistry(tmp_path)
     targets = {t["id"] for t in reg.list_targets()}
-    assert {"rea", "opengen", "print_agent", "meshpool", "chatgpt", "google", "antigravity"}.issubset(targets)
+    assert {"research", "doc_gen", "print_agent", "llm_pool", "chatgpt", "google", "antigravity"}.issubset(targets)
+    # Backward-compatible aliases still resolve cleanly
+    assert reg.get("rea")["id"] == "research"
+    assert reg.get("opengen")["id"] == "doc_gen"
+    assert reg.get("meshpool")["id"] == "llm_pool"
 
     # Secrets must be redacted before handing off to ChatGPT
     d_gpt = delegate_task(reg, "chatgpt", "Debug my error sk-abcdef1234567890abcdef", dry_run=True)

@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 """
-L4 Closed Audited Projects & External App Registry.
+L4 Closed Audited Projects & External App Registry (100% Portable / Zero Hardcoded Personal Paths).
 
-Replaces untrusted public skill registries (OpenClaw ClawHub lesson) with one local
-gitignored JSON registry (`personal/projects_registry.json`) mapping short delegation
-targets (`rea`, `opengen`, `print_agent`, `meshpool`, `applier`, `content_ai`,
-`support_ai`, `chatgpt`, `google`, `antigravity`) to exact local paths, URLs, or MCP specs.
+Core NexusOS ships with clean generic defaults so ANY user on ANY machine can run it out of the box.
+Users add local project paths or custom plugins privately in their gitignored `personal/projects_registry.json`.
 """
 
 import json
@@ -15,67 +13,60 @@ from typing import Any, Dict, List, Optional
 
 
 DEFAULT_REGISTRY: Dict[str, Dict[str, Any]] = {
-    "rea": {
-        "display_name": "Research Anything (REA)",
+    "research": {
+        "display_name": "Research Agent (Optional Plugin)",
         "kind": "local_project",
         "purpose": "Deep research, provenance-tracked dossiers, planning, reverse engineering",
-        "local_path": r"F:\reverse engineering\rea",
-        "github_url": "https://github.com/sschandra2006/research-anything",
+        "local_path": "",
         "handoff": "cli_or_open",
         "enabled": True,
     },
-    "opengen": {
-        "display_name": "OpenGen",
+    "doc_gen": {
+        "display_name": "Document Generator (Optional Plugin)",
         "kind": "local_project",
         "purpose": "Generate documents, PDFs, slides, images, diagrams, spreadsheets, audio, video, UI",
-        "local_path": r"F:\document generator\opengen",
-        "github_url": "https://github.com/sschandra2006/opengen",
+        "local_path": "",
         "handoff": "cli_or_open",
         "enabled": True,
     },
     "print_agent": {
-        "display_name": "Orange Xerox Print Agent",
+        "display_name": "Local PDF Print Tool",
         "kind": "local_project",
-        "purpose": "PDF magic-header validation, durable print queue, SumatraPDF/Win32 printing",
-        "local_path": r"F:\printing agent\print-agent",
-        "github_url": "https://github.com/sschandra2006/Orange-Xerox",
+        "purpose": "PDF magic-header validation and safe Ctrl+P / SumatraPDF printing",
+        "local_path": "",
         "handoff": "internal_tool",
         "enabled": True,
     },
-    "meshpool": {
-        "display_name": "MeshPool",
+    "llm_pool": {
+        "display_name": "Distributed LLM Pool (Optional)",
         "kind": "local_project",
-        "purpose": "Distributed local/friend GPU LLM pool (OpenAI-compatible /v1)",
-        "local_path": r"F:\Meshpool",
-        "github_url": "https://github.com/sschandra2006/meshpool",
+        "purpose": "Optional OpenAI-compatible local/LAN GPU LLM pool (/v1)",
+        "local_path": "",
         "base_url": "http://localhost:8080/v1",
         "handoff": "http_api",
         "enabled": True,
     },
     "applier": {
-        "display_name": "Applier",
+        "display_name": "Job Applier (Optional Plugin)",
         "kind": "local_project",
         "purpose": "ATS resume tailoring and job application tracking",
-        "local_path": r"F:\Applier",
-        "github_url": "https://github.com/sschandra2006/Applier",
+        "local_path": "",
         "handoff": "open_folder",
         "enabled": True,
     },
     "content_ai": {
-        "display_name": "Content-AI",
+        "display_name": "Content Studio (Optional Plugin)",
         "kind": "local_project",
         "purpose": "Social media posts and short-form video studio",
-        "local_path": r"F:\social media\content-ai",
-        "github_url": "https://github.com/sschandra2006/Content-AI",
+        "local_path": "",
         "handoff": "open_folder",
         "enabled": True,
     },
     "support_ai": {
-        "display_name": "SupportAI",
+        "display_name": "Support Desk (Optional Plugin)",
         "kind": "local_project",
         "purpose": "Customer support RAG + human-in-the-loop desk",
-        "local_path": r"F:\support agent\agent",
-        "github_url": "https://github.com/sschandra2006/support-ai",
+        "local_path": "",
         "handoff": "open_folder",
         "enabled": True,
     },
@@ -102,6 +93,22 @@ DEFAULT_REGISTRY: Dict[str, Dict[str, Any]] = {
         "handoff": "agy_cli",
         "enabled": True,
     },
+}
+
+_ALIASES: Dict[str, str] = {
+    "rea": "research",
+    "research_anything": "research",
+    "opengen": "doc_gen",
+    "open_gen": "doc_gen",
+    "printing_agent": "print_agent",
+    "printagent": "print_agent",
+    "orange_xerox": "print_agent",
+    "meshpool": "llm_pool",
+    "chat_gpt": "chatgpt",
+    "gpt": "chatgpt",
+    "agy": "antigravity",
+    "contentai": "content_ai",
+    "supportai": "support_ai",
 }
 
 
@@ -138,19 +145,7 @@ class ProjectsRegistry:
 
     def get(self, target: str) -> Optional[Dict[str, Any]]:
         key = (target or "").strip().lower().replace("-", "_").replace(" ", "_")
-        aliases = {
-            "research_anything": "rea",
-            "open_gen": "opengen",
-            "printing_agent": "print_agent",
-            "printagent": "print_agent",
-            "orange_xerox": "print_agent",
-            "chat_gpt": "chatgpt",
-            "gpt": "chatgpt",
-            "agy": "antigravity",
-            "contentai": "content_ai",
-            "supportai": "support_ai",
-        }
-        key = aliases.get(key, key)
+        key = _ALIASES.get(key, key)
         entry = self._entries.get(key)
         if not entry or not entry.get("enabled", True):
             return None
