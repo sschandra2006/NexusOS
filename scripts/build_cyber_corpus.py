@@ -160,15 +160,34 @@ def main() -> int:
     lite_store = CyberCorpusStore(lite_db)
     lite_items = [e for e in seed_entries if e.get("lite", True)]
     lite_n = lite_store.upsert_entries(lite_items)
+    lite_stats = lite_store.stats()
 
     full_store = CyberCorpusStore(full_db)
     full_n = full_store.upsert_entries(list(seed_entries) + extra_entries)
+    full_stats = full_store.stats()
+
+    # Flush WAL so both DBs (especially lite bundled into Android APK assets) are self-contained single files!
+    import gc
+    import sqlite3
+    from contextlib import closing
+
+    del lite_store, full_store
+    gc.collect()
+    for db_file in (lite_db, full_db):
+        with closing(sqlite3.connect(str(db_file), timeout=10.0)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            if db_file == lite_db:
+                conn.execute("PRAGMA journal_mode=DELETE;")
+                conn.execute("VACUUM;")
+            conn.commit()
+    lite_stats["size_mb"] = round(lite_db.stat().st_size / (1024 * 1024), 3)
+    full_stats["size_mb"] = round(full_db.stat().st_size / (1024 * 1024), 3)
 
     report = {
         "ok": True,
         "mode": "local_sqlite_fts5_zero_mcp",
-        "lite": {**lite_store.stats(), "upserted": lite_n},
-        "full": {**full_store.stats(), "upserted": full_n, "extra_ingested": len(extra_entries)},
+        "lite": {**lite_stats, "upserted": lite_n},
+        "full": {**full_stats, "upserted": full_n, "extra_ingested": len(extra_entries)},
     }
     print(json.dumps(report, indent=2))
     return 0

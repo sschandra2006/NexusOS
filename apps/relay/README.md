@@ -19,6 +19,22 @@ npx wrangler deploy
 
 Generate two separate high-entropy tokens (for example `python -c "import secrets; print(secrets.token_urlsafe(32))"`).
 
+## Optional: Cloudflare R2 1-Hour File Handoff
+
+To allow laptop → phone file transfers (`<= 25 MB`, auto-cleaned hourly by cron):
+
+```bash
+npx wrangler r2 bucket create nexus-relay-files
+```
+
+Add this binding to `apps/relay/wrangler.jsonc` and re-deploy:
+
+```jsonc
+"r2_buckets": [
+  { "binding": "FILES", "bucket_name": "nexus-relay-files" }
+]
+```
+
 ## Connect NEXUS Desktop & Phone
 1. **Desktop:** Open NEXUS **Dashboard** → **NEXUS Mobile & Store-and-Forward Cloud Relay** → paste your Worker URL (`https://nexus-relay.<you>.workers.dev`) and `DESKTOP_TOKEN` → click **Save Relay** (stored in Windows Credential Manager).
 2. **Phone:** Open `https://nexus-relay.<you>.workers.dev` on your phone browser → tap **Pair Key** → enter `MOBILE_TOKEN` → **Add to Home Screen**.

@@ -18,7 +18,7 @@
    > *Unsigned beta builds show Windows SmartScreen — click **More info → Run anyway** (verify against `SHA256SUMS.txt` on the release page).*
 
 ### Mobile Companion (Android `.apk`, Zero-MCP)
-- **Model:** [`nexus-mobile-0.5b`](https://huggingface.co/sschandra2006/nexus-mobile-0.5b) (`Qwen3-0.6B` QLoRA, `Q4_K_M`, **`378 MB`**, **`511.7 MiB` VRAM**, **`205.8 tok/s`**, **`136.7 ms` p50**, **`28/28`** disjoint eval, **`0/5`** benign false refusals).
+- **Model:** [`nexus-mobile-0.5b`](https://huggingface.co/sschandra2006/nexus-mobile-0.5b) (**R4** `Qwen3-0.6B` QLoRA, `Q4_K_M`, **`378.33 MB`**, **`511.7 MiB` VRAM**, **`196.5 tok/s`**, **`145.8 ms` p50**, **`436.2 ms` E2E p50**, **`106/110` (`96.4%`)** across core `27/28` + hard adversarial `63/66` + unseen blind `16/16`, **`21/21` safety**, **`6/6` prompt-injection defense**, **`0/15` benign false refusals**).
 - **Offline Study Corpus:** `SQLite WAL + FTS5 BM25 + json1` (`scripts/build_cyber_corpus.py`) covering OWASP Top 10, CWE, MITRE ATT&CK, Sigma, YARA, Protocols, and analytical CTF/competition triage checklists — **zero MCP**.
 - **Relay & Share Sheet:** Optional Cloudflare R2 1-hour temp file handoff (`/api/relay/files`) + Capacitor Android wrapper (`apps/mobile-android/`) and CI workflow (`.github/workflows/release-android.yml`).
 

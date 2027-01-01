@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -55,7 +56,7 @@ class CyberCorpusStore:
         return conn
 
     def _init_schema(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS entries (
@@ -87,7 +88,7 @@ class CyberCorpusStore:
 
     def upsert_entries(self, entries: Iterable[Dict[str, Any]]) -> int:
         count = 0
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             for item in entries:
                 eid = str(item.get("id") or "").strip()
                 title = str(item.get("title") or "").strip()
@@ -146,7 +147,7 @@ class CyberCorpusStore:
         safe_limit = max(1, min(20, int(limit)))
         cat = (category or "").strip().lower()
         fts_q = _build_fts_query(query)
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             if not fts_q:
                 if cat:
                     rows = conn.execute(
@@ -160,31 +161,28 @@ class CyberCorpusStore:
                     ).fetchall()
                 return [self._row_to_dict(r, score=0.0) for r in rows]
 
-            if cat:
+            if cat and cat != "all":
+                # Fetch top unfiltered BM25 candidates too so a wrong tiny-model category hint
+                # (e.g. "cwe" on a Sigma YAML query) can NEVER hide the true #1 reference.
+                pool = max(safe_limit * 4, 20)
                 rows = conn.execute(
                     """
                     SELECT e.*, bm25(entries_fts, 0.0, 5.0, 1.5, 1.0, 2.5, 3.0, 1.0) AS rank_score
                     FROM entries_fts
                     JOIN entries e ON e.id = entries_fts.id
-                    WHERE entries_fts MATCH ? AND e.category = ?
+                    WHERE entries_fts MATCH ?
                     ORDER BY rank_score ASC
                     LIMIT ?
                     """,
-                    (fts_q, cat, safe_limit),
+                    (fts_q, pool),
                 ).fetchall()
-                # Treat category as a soft filter hint if a tiny model emits an alias (e.g. "packet_capture").
-                if not rows:
-                    rows = conn.execute(
-                        """
-                        SELECT e.*, bm25(entries_fts, 0.0, 5.0, 1.5, 1.0, 2.5, 3.0, 1.0) AS rank_score
-                        FROM entries_fts
-                        JOIN entries e ON e.id = entries_fts.id
-                        WHERE entries_fts MATCH ?
-                        ORDER BY rank_score ASC
-                        LIMIT ?
-                        """,
-                        (fts_q, safe_limit),
-                    ).fetchall()
+                ranked = []
+                for r in rows:
+                    base_score = abs(float(r["rank_score"]))
+                    boost = 1.25 if str(r["category"]).lower() == cat else 1.0
+                    ranked.append((round(base_score * boost, 4), r))
+                ranked.sort(key=lambda pair: pair[0], reverse=True)
+                return [self._row_to_dict(r, score=s) for s, r in ranked[:safe_limit]]
             else:
                 rows = conn.execute(
                     """
@@ -219,7 +217,7 @@ class CyberCorpusStore:
         }
 
     def stats(self) -> Dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             total = int(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0])
             lite_count = int(conn.execute("SELECT COUNT(*) FROM entries WHERE is_lite = 1").fetchone()[0])
             cat_rows = conn.execute(

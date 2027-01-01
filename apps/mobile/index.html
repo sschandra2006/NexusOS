@@ -193,6 +193,13 @@
     }
 
     const tokenKey = 'nexus_mobile_token';
+    const baseKey = 'nexus_mobile_base_url';
+    function getBaseUrl() {
+      const saved = (localStorage.getItem(baseKey) || '').trim().replace(/\/+$/, '');
+      if (saved) return saved;
+      // Inside Capacitor APK (https://localhost without backend), require user-configured URL.
+      return '';
+    }
     const els = {
       dot: document.getElementById('statusDot'),
       pill: document.getElementById('modelPill'),
@@ -229,7 +236,8 @@
     }
 
     async function apiFetch(url, opts = {}) {
-      const res = await fetch(url, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
+      const fullUrl = /^https?:\/\//i.test(url) ? url : (getBaseUrl() + url);
+      const res = await fetch(fullUrl, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
       return data;
@@ -439,13 +447,20 @@
 
     els.retry.addEventListener('click', refresh);
     els.tokenBtn.addEventListener('click', () => {
+      const curUrl = localStorage.getItem(baseKey) || '';
+      const nextUrl = prompt('Desktop Server URL (blank = same origin, or e.g. http://192.168.1.50:8000 / Tailscale HTTPS):', curUrl);
+      if (nextUrl !== null) {
+        const cleaned = nextUrl.trim().replace(/\/+$/, '');
+        if (cleaned) localStorage.setItem(baseKey, cleaned);
+        else localStorage.removeItem(baseKey);
+      }
       const current = localStorage.getItem(tokenKey) || '';
       const next = prompt('Enter Desktop NEXUS_REMOTE_TOKEN (leave blank for localhost):', current);
       if (next !== null) {
         if (next.trim()) localStorage.setItem(tokenKey, next.trim());
         else localStorage.removeItem(tokenKey);
-        refresh();
       }
+      refresh();
     });
 
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
