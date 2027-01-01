@@ -113,7 +113,7 @@ def _merge_on_cpu(base_model: str, adapter_dir: Path, merged_dir: Path) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Train a NexusOS personal QLoRA model on RTX 3050 (4 GB VRAM)")
+    ap = argparse.ArgumentParser(description="Train a NexusOS personal QLoRA model on a low-VRAM laptop GPU")
     ap.add_argument("--preset", choices=sorted(PRESETS.keys()), default="1.5b")
     ap.add_argument("--backend", choices=["peft", "unsloth"], default="peft")
     ap.add_argument("--base-model", default="")
@@ -424,7 +424,7 @@ def main() -> int:
 
         Mathematically identical cross-entropy loss & gradients, but slashes peak VRAM
         and lm_head compute by ~15-20x on Qwen2.5's 151,936-token vocabulary when
-        training with assistant-only loss masking on a 4 GB RTX 3050.
+        training with assistant-only loss masking on a low-VRAM laptop GPU.
         """
 
         def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):

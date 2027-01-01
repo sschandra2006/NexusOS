@@ -405,7 +405,7 @@ def _gen_tools(rng: random.Random) -> Tuple[List[Dict], List[Dict]]:
         ("local AI optimization", "report"), ("weekly sprint summary", "summary"),
         ("NexusOS architecture", "report"), ("college project proposal", "proposal"),
         ("meeting agenda for Friday", "notes"), ("API migration checklist", "checklist"),
-        ("internship cover letter draft", "letter"), ("RTX 3050 benchmark notes", "notes"),
+        ("internship cover letter draft", "letter"), ("GPU benchmark notes", "notes"),
         ("meshpool setup guide", "guide"), ("Python async study sheet", "guide"),
     ]:
         add(f"create a {kind} document about {topic}", "Desktop", "create_document", {"topic": topic, "doc_kind": kind})

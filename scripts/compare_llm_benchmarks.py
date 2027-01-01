@@ -2,7 +2,7 @@ from __future__ import annotations
 
 """
 Compare two `scripts/bench_qwen_nexus.py` JSON reports side-by-side and emit
-a clear `PROMOTE` / `KEEP_BASELINE` verdict for NexusOS's 4 GB RTX 3050 target.
+a clear `PROMOTE` / `KEEP_BASELINE` verdict for NexusOS's low-VRAM laptop target.
 """
 
 import argparse

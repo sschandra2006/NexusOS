@@ -3,9 +3,22 @@
 **One intelligent, local-first personal AI manager for your career, accounts, job applications, and professional updates.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Model: nexus-action-1.5b](https://img.shields.io/badge/HuggingFace-nexus--action--1.5b-FFD21E.svg)](https://huggingface.co/sschandra2006/nexus-action-1.5b)
+[![Windows Installer](https://img.shields.io/badge/Download-Windows_.exe-0078D4.svg)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](apps/api/requirements.txt)
 [![Rust](https://img.shields.io/badge/Rust-3_Crates-000000.svg?logo=rust)](crates/)
 [![Frontend](https://img.shields.io/badge/Web-React_%2B_TypeScript-61DAFB.svg)](apps/web/package.json)
+
+## Download & Install (Windows — Single File)
+
+1. Grab **`NexusOS-Setup-*.exe`** from **[GitHub Releases](../../releases/latest)** (no admin rights, no Python, Node, Git, or Rust required).
+2. Double-click → *Install* → launch NexusOS (`Alt+Space` global hotkey).
+3. On first run, NexusOS **auto-detects your RAM & GPU VRAM** and sets up [`nexus-action-1.5b`](https://huggingface.co/sschandra2006/nexus-action-1.5b) (`Q4_K_M`, **`1,033 MiB` VRAM**, **`105.8 tok/s`**, **`413.9 ms` p50** hardened, **`8/8` safety**, **`0/16` benign false refusals**).
+   > *Unsigned beta builds show Windows SmartScreen — click **More info → Run anyway** (verify against `SHA256SUMS.txt` on the release page).*
+
+### Local MCP Connectors (1-Click, App-Only)
+Inside the native desktop app (**Dashboard → Local MCP Connectors**), click **Add** on **Kaggle** (`https://www.kaggle.com/mcp`), **Cloudflare**, **GitHub**, optional **REA**, or any **`+ Custom`** HTTPS MCP endpoint:
+**Add → Permission Review → Vault Token (Windows Credential Manager) → Verify & SHA-256 Pinning** (halts automatically if a server mutates tool schemas). Export secret-free configs for Antigravity, Gemini CLI, Claude Code, Codex CLI, and VS Code in 1 click.
 
 ---
 
@@ -73,8 +86,10 @@ NexusOS/
 │   ├── nexus-infer/    # Rust inference acceleration crate
 │   └── nexus-policy/   # Rust policy / guardrail enforcement crate
 ├── docs/               # Architecture diagrams & engineering plans
+├── installer/          # PyInstaller spec & Inno Setup single-file .exe script
 ├── personal.example/   # Safe template showing local vault structure
-└── scripts/            # Dev launcher & git privacy verification scripts
+├── .github/workflows/  # Automated Windows installer GitHub Releases CI
+└── scripts/            # Build, training, HF uploader & privacy check scripts
 ```
 
 ---

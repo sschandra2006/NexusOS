@@ -151,6 +151,8 @@ def main() -> int:
     ap.add_argument("--gguf", type=Path, required=True, help="Path to exported .gguf file")
     ap.add_argument("--remote-gguf-name", default="", help="Optional clean filename inside HF repo")
     ap.add_argument("--adapter-dir", type=Path, default=None, help="Optional LoRA adapter directory")
+    ap.add_argument("--schema-json", type=Path, default=None, help="Optional JSON Schema file to include as schema.json")
+    ap.add_argument("--include-apache-license", action="store_true", help="Fetch and upload official Apache-2.0 LICENSE file")
     ap.add_argument("--train-summary", type=Path, default=None, help="Optional train_summary.json")
     ap.add_argument("--eval-json", type=Path, default=None, help="Optional raw eval JSON")
     ap.add_argument("--guarded-json", type=Path, default=None, help="Optional hardened stack eval JSON")
@@ -189,6 +191,12 @@ def main() -> int:
     modelfile = _build_portable_modelfile(gguf_name)
     notice = _build_notice(args.base_model, args.repo_id)
 
+    extra_files = ["README.md", "Modelfile", "NOTICE"]
+    if args.schema_json is not None and args.schema_json.exists():
+        extra_files.append("schema.json")
+    if args.include_apache_license:
+        extra_files.append("LICENSE")
+
     plan = {
         "repo_id": args.repo_id,
         "private": not args.public,
@@ -196,7 +204,7 @@ def main() -> int:
         "remote_gguf_name": gguf_name,
         "gguf_mb": round(args.gguf.stat().st_size / (1024 * 1024), 2),
         "adapter_files": [p.name for p in adapter_files],
-        "extra_files": ["README.md", "Modelfile", "NOTICE"],
+        "extra_files": extra_files,
         "dry_run": args.dry_run,
     }
     print(json.dumps(plan, indent=2))
@@ -222,6 +230,25 @@ def main() -> int:
             repo_id=args.repo_id,
             repo_type="model",
             commit_message=f"docs: add {fname}",
+        )
+    if args.schema_json is not None and args.schema_json.exists():
+        api.upload_file(
+            path_or_fileobj=str(args.schema_json),
+            path_in_repo="schema.json",
+            repo_id=args.repo_id,
+            repo_type="model",
+            commit_message="feat: add schema.json",
+        )
+    if args.include_apache_license:
+        import httpx
+
+        apache_txt = httpx.get("https://www.apache.org/licenses/LICENSE-2.0.txt", timeout=20.0).text
+        api.upload_file(
+            path_or_fileobj=apache_txt.encode("utf-8"),
+            path_in_repo="LICENSE",
+            repo_id=args.repo_id,
+            repo_type="model",
+            commit_message="docs: add Apache-2.0 LICENSE",
         )
     api.upload_file(
         path_or_fileobj=str(args.gguf),
