@@ -32,6 +32,13 @@ DEFAULT_DATA = REPO_ROOT / "personal" / "training" / "style_examples.jsonl"
 DEFAULT_OUT = REPO_ROOT / "personal" / "models" / "nexus_personal_lora"
 
 PRESETS = {
+    "0.6b": {
+        "base_model": "Qwen/Qwen3-0.6B",
+        "lora_r": 16,
+        "max_seq_len": 768,
+        "batch_size": 1,
+        "grad_accum": 8,
+    },
     "1.5b": {
         "base_model": "Qwen/Qwen2.5-1.5B-Instruct",
         "lora_r": 16,
@@ -290,11 +297,26 @@ def main() -> int:
     over = 0
     zero_supervised = 0
     lengths = []
+    def _render_template(msgs_list, add_gen: bool) -> str:
+        try:
+            return tokenizer.apply_chat_template(
+                msgs_list,
+                tokenize=False,
+                add_generation_prompt=add_gen,
+                enable_thinking=False,
+            )
+        except TypeError:
+            return tokenizer.apply_chat_template(
+                msgs_list,
+                tokenize=False,
+                add_generation_prompt=add_gen,
+            )
+
     for ex in examples:
         msgs = ex["messages"]
         assert msgs and msgs[-1]["role"] == "assistant", "Each example must end with an assistant turn"
-        prompt_text = tokenizer.apply_chat_template(msgs[:-1], tokenize=False, add_generation_prompt=True)
-        full_text = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=False)
+        prompt_text = _render_template(msgs[:-1], True)
+        full_text = _render_template(msgs, False)
         prompt_ids = tokenizer.encode(prompt_text, add_special_tokens=False)
         full_ids = tokenizer.encode(full_text, add_special_tokens=False)
         lengths.append(len(full_ids))

@@ -1,0 +1,462 @@
+[
+  {
+    "id": "owasp-a01-bac",
+    "title": "OWASP A01: Broken Access Control",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A01]",
+    "tags": ["authorization", "idor", "rbac", "abac", "cors", "web", "ctf-web"],
+    "lite": true,
+    "content": "Broken Access Control occurs when users act outside intended permissions (IDOR, missing ownership checks, forced browsing, privilege escalation, permissive CORS). Audit: verify server-side authorization on every route and object ID; never trust client-supplied role/user_id fields. Fix: deny-by-default, enforce record-level ownership checks, disable directory listing, rate-limit APIs, log failures, use explicit CORS allowlists."
+  },
+  {
+    "id": "owasp-a02-crypto",
+    "title": "OWASP A02: Cryptographic Failures",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A02]",
+    "tags": ["crypto", "tls", "hashing", "passwords", "aes", "web"],
+    "lite": true,
+    "content": "Covers plaintext sensitive data in transit/rest, weak ciphers (DES, RC4, ECB mode), unsalted hashes (MD5, SHA-1 for passwords), or hardcoded keys. Fix: enforce TLS 1.3 with HSTS, use authenticated encryption (AES-256-GCM or ChaCha20-Poly1305), hash passwords with Argon2id/scrypt/bcrypt, rotate secrets via KMS/vault, avoid caching sensitive responses."
+  },
+  {
+    "id": "owasp-a03-injection",
+    "title": "OWASP A03: Injection",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A03]",
+    "tags": ["sqli", "xss", "command-injection", "ldap", "ssti", "ctf-web"],
+    "lite": true,
+    "content": "Untrusted input interpreted as code or query syntax (SQL, OS command, LDAP, XPath, SSTI). Audit: trace user inputs from HTTP params/headers/cookies into raw query strings, template renderers, or shell APIs. Fix: parameterized queries/prepared statements, ORM safe APIs, strict allowlist validation, safe subprocess arg arrays (shell=False), context-aware output encoding."
+  },
+  {
+    "id": "owasp-a04-insecure-design",
+    "title": "OWASP A04: Insecure Design",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A04]",
+    "tags": ["threat-modeling", "architecture", "logic-flaws", "asvs"],
+    "lite": true,
+    "content": "Missing or ineffective security controls at the design stage (lack of rate limiting, weak password reset workflows, missing state-transition checks). Fix: threat modeling (STRIDE), define trust boundaries and invariants, add business-logic abuse tests, enforce server-side workflow state machines."
+  },
+  {
+    "id": "owasp-a05-misconfig",
+    "title": "OWASP A05: Security Misconfiguration",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A05]",
+    "tags": ["headers", "csp", "debug", "defaults", "cloud"],
+    "lite": true,
+    "content": "Default credentials, verbose stack traces, open cloud buckets, unnecessary enabled ports/features, missing HTTP security headers. Fix: hardened minimal configs, disable debug mode in production, set CSP, X-Content-Type-Options: nosniff, Referrer-Policy, Permissions-Policy, automated config drift checks."
+  },
+  {
+    "id": "owasp-a06-vuln-components",
+    "title": "OWASP A06: Vulnerable and Outdated Components",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A06]",
+    "tags": ["sca", "sbom", "dependencies", "cve"],
+    "lite": true,
+    "content": "Using libraries, runtimes, or OS packages with known CVEs or unmaintained upstream status. Fix: maintain SBOM, pin lockfiles with hashes, run continuous SCA (OSV-Scanner, Trivy, pip-audit, npm audit), remove unused dependencies, subscribe to security advisories."
+  },
+  {
+    "id": "owasp-a07-auth",
+    "title": "OWASP A07: Identification and Authentication Failures",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A07]",
+    "tags": ["auth", "mfa", "session", "jwt", "oauth", "ctf-web"],
+    "lite": true,
+    "content": "Weak session management, missing MFA, credential stuffing exposure, predictable tokens, or flawed JWT/OAuth validation. Fix: phishing-resistant MFA (WebAuthn/FIDO2), HttpOnly/Secure/SameSite session cookies, rotate session IDs on login, short TTL tokens, enforce Argon2id password storage, rate-limit auth endpoints."
+  },
+  {
+    "id": "owasp-a08-integrity",
+    "title": "OWASP A08: Software and Data Integrity Failures",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A08]",
+    "tags": ["deserialization", "ci-cd", "signing", "supply-chain"],
+    "lite": true,
+    "content": "Trusting unsigned updates, compromised CI/CD pipelines, or unsafe object deserialization (e.g., Python pickle, unsafe YAML load, Java ObjectInputStream). Fix: verify digital signatures and SHA-256 digests, use safe parsers (json, yaml.safe_load), pin CI action SHAs, isolate build environments."
+  },
+  {
+    "id": "owasp-a09-logging",
+    "title": "OWASP A09: Security Logging and Monitoring Failures",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A09]",
+    "tags": ["siem", "logging", "alerting", "incident-response"],
+    "lite": true,
+    "content": "Missing audit logs for auth, access denials, privilege changes, or high-value actions delays breach detection. Fix: structured JSON logs with UTC timestamps, correlation IDs, user/IP context, tamper-evident centralized shipping, SIEM alerting (Sigma rules), never log secrets/tokens/PII."
+  },
+  {
+    "id": "owasp-a10-ssrf",
+    "title": "OWASP A10: Server-Side Request Forgery (SSRF)",
+    "category": "owasp",
+    "source": "OWASP Top 10",
+    "citation": "[OWASP-A10]",
+    "tags": ["ssrf", "metadata", "allowlist", "egress", "ctf-web"],
+    "lite": true,
+    "content": "Server fetches user-supplied URLs without validation, risking access to internal services or cloud metadata endpoints (169.254.169.254). Audit: check URL fetchers, webhooks, PDF generators, image proxies. Fix: strict domain/scheme allowlist (https only), resolve DNS and block loopback/RFC1918/link-local/IPv6-private ranges, disable redirects or re-validate every hop, enforce IMDSv2."
+  },
+  {
+    "id": "cwe-79-xss",
+    "title": "CWE-79: Cross-Site Scripting (XSS)",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-79]",
+    "tags": ["xss", "dom", "csp", "encoding", "web"],
+    "lite": true,
+    "content": "Improper neutralization of input during web page generation (reflected, stored, DOM-based). Audit sinks: innerHTML, outerHTML, document.write, eval, dangerouslySetInnerHTML, unescaped templates. Fix: auto-escaping templates, textContent over innerHTML, DOMPurify for required HTML, strict nonce-based Content-Security-Policy, HttpOnly cookies."
+  },
+  {
+    "id": "cwe-89-sqli",
+    "title": "CWE-89: SQL Injection",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-89]",
+    "tags": ["sqli", "database", "parameterized", "web"],
+    "lite": true,
+    "content": "Building SQL statements via string concatenation/f-strings with untrusted data. Audit: search raw execute(), string formatting near SELECT/INSERT/UPDATE/DELETE, ORDER BY/column names. Fix: bind parameters (placeholders), allowlist dynamic identifiers (sort columns/tables), least-privilege DB accounts."
+  },
+  {
+    "id": "cwe-22-path-traversal",
+    "title": "CWE-22: Path Traversal",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-22]",
+    "tags": ["path-traversal", "lfi", "files", "zip-slip"],
+    "lite": true,
+    "content": "Unsanitized filenames allow escaping a base directory via ../ or symlinks (including Zip Slip archive extraction). Fix: resolve canonical absolute path with Path.resolve(), verify base_dir in candidate.parents, reject absolute paths/null bytes/symlinks outside root, prefer opaque server-generated IDs."
+  },
+  {
+    "id": "cwe-78-os-cmd",
+    "title": "CWE-78: OS Command Injection",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-78]",
+    "tags": ["command-injection", "subprocess", "shell"],
+    "lite": true,
+    "content": "Passing untrusted input to a command shell (os.system, subprocess(..., shell=True), child_process.exec). Fix: use native library APIs instead of shelling out; if required, pass argument lists with shell=False and strict allowlist validation."
+  },
+  {
+    "id": "cwe-352-csrf",
+    "title": "CWE-352: Cross-Site Request Forgery (CSRF)",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-352]",
+    "tags": ["csrf", "samesite", "cookies", "web"],
+    "lite": true,
+    "content": "Browser automatically attaches ambient cookies to forged cross-origin state-changing requests. Fix: SameSite=Lax or Strict cookies, synchronizer CSRF tokens or double-submit cookies, verify Origin/Referer headers, avoid GET requests for state mutations."
+  },
+  {
+    "id": "cwe-502-deserialization",
+    "title": "CWE-502: Deserialization of Untrusted Data",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-502]",
+    "tags": ["deserialization", "pickle", "yaml", "java"],
+    "lite": true,
+    "content": "Reconstructing objects from untrusted bytes can trigger gadget chains (Python pickle/marshal, yaml.load without SafeLoader, PHP unserialize, Java ObjectInputStream). Fix: use pure data formats (JSON/Protobuf/MessagePack) with strict schema validation (Pydantic/JSON Schema) and cryptographic signatures if needed."
+  },
+  {
+    "id": "cwe-611-xxe",
+    "title": "CWE-611: XML External Entity (XXE)",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-611]",
+    "tags": ["xxe", "xml", "dtd", "parser"],
+    "lite": true,
+    "content": "XML parsers configured with external entity resolution/DTD processing enabled can read local files or trigger SSRF/DoS (billion laughs). Fix: disable DTDs and external entities completely (Python: defusedxml; Java: disallow-doctype-decl=true), prefer JSON."
+  },
+  {
+    "id": "cwe-639-idor",
+    "title": "CWE-639: Authorization Bypass Through User-Controlled Key (IDOR)",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-639]",
+    "tags": ["idor", "authorization", "api", "ctf-web"],
+    "lite": true,
+    "content": "API fetches a record using a user-supplied identifier (e.g., ?order_id=1042) without checking ownership or tenant scope. Audit: compare every object read/update/delete route for missing session.user_id/tenant_id predicate. Fix: scope DB queries by authenticated owner/tenant, consider UUIDv4 to reduce enumeration (never rely on obscurity alone)."
+  },
+  {
+    "id": "cwe-798-secrets",
+    "title": "CWE-798: Use of Hard-coded Credentials",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-798]",
+    "tags": ["secrets", "api-keys", "gitleaks", "code-review"],
+    "lite": true,
+    "content": "Embedding API keys, passwords, private keys, or JWT signing secrets inside source code, Dockerfiles, or client bundles. Fix: load from OS keyring/vault/env, scan commits with gitleaks/trufflehog in pre-commit and CI, rotate exposed credentials immediately."
+  },
+  {
+    "id": "cwe-918-ssrf",
+    "title": "CWE-918: Server-Side Request Forgery (SSRF)",
+    "category": "cwe",
+    "source": "MITRE CWE",
+    "citation": "[CWE-918]",
+    "tags": ["ssrf", "dns-rebinding", "network"],
+    "lite": true,
+    "content": "Occurs when a backend initiates HTTP/network calls from untrusted URLs/hosts. Defense: enforce exact host allowlists, pin resolved IP to prevent DNS rebinding (TOCTOU), block loopback/RFC1918/link-local/unspecified ranges (127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, ::1, fc00::/7)."
+  },
+  {
+    "id": "cwe-119-120-mem",
+    "title": "CWE-119 / CWE-120: Buffer Overflow & Memory Bounds",
+    "category": "memory_safety",
+    "source": "MITRE CWE",
+    "citation": "[CWE-119/120]",
+    "tags": ["memory-safety", "buffer-overflow", "c", "cpp", "rust", "ctf-pwn"],
+    "lite": true,
+    "content": "Writing or reading outside allocated buffer bounds (classic unsafe C APIs: gets, strcpy, strcat, sprintf, unbounded scanf/memcpy). Audit: check loop bounds, signed-to-unsigned casts, integer wrap before malloc, format strings. Mitigations: migrate to memory-safe languages (Rust/Go), enable compiler flags (-fstack-protector-strong, -D_FORTIFY_SOURCE=3, -fPIE -pie, -Wl,-z,relro,-z,now), test with ASan/UBSan/fuzzing."
+  },
+  {
+    "id": "cwe-190-int-overflow",
+    "title": "CWE-190: Integer Overflow or Wraparound",
+    "category": "memory_safety",
+    "source": "MITRE CWE",
+    "citation": "[CWE-190]",
+    "tags": ["integer-overflow", "allocation", "code-review", "ctf-pwn"],
+    "lite": true,
+    "content": "Arithmetic exceeds integer type max/min and wraps (e.g., count * elem_size wrapping small before malloc, leading to undersized heap allocation). Fix: use checked/saturating arithmetic (Rust checked_mul, C __builtin_mul_overflow, Python arbitrary precision), validate upper bounds before casting signed <-> unsigned."
+  },
+  {
+    "id": "cwe-416-uaf",
+    "title": "CWE-416: Use After Free (UAF)",
+    "category": "memory_safety",
+    "source": "MITRE CWE",
+    "citation": "[CWE-416]",
+    "tags": ["uaf", "heap", "dangling-pointer", "cpp"],
+    "lite": true,
+    "content": "Referencing heap memory after it has been freed, causing crashes or memory corruption. Audit: inspect error paths, callbacks, refcount decrements, and iterator invalidation. Fix: nullify freed pointers, prefer RAII/smart pointers (unique_ptr/shared_ptr) or Rust borrow checker, test with AddressSanitizer."
+  },
+  {
+    "id": "cwe-476-null-deref",
+    "title": "CWE-476: NULL Pointer Dereference",
+    "category": "memory_safety",
+    "source": "MITRE CWE",
+    "citation": "[CWE-476]",
+    "tags": ["null-deref", "dos", "code-review"],
+    "lite": true,
+    "content": "Dereferencing an unchecked pointer/reference that may be NULL (common after failed malloc/lookup/parse). Fix: check return values before use, enforce non-null invariants via type systems (Option<T>, nullable annotations), static analysis (clang-tidy, Coverity, CodeQL)."
+  },
+  {
+    "id": "mitre-t1059",
+    "title": "MITRE ATT&CK T1059: Command and Scripting Interpreter",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1059]",
+    "tags": ["powershell", "bash", "cmd", "python", "detection", "sigma"],
+    "lite": true,
+    "content": "Abuse of PowerShell (T1059.001), CMD (T1059.003), Bash (T1059.004), or Python (T1059.006) to run commands/scripts. Detection: enable PowerShell Script Block Logging (Event ID 4104), Sysmon Event ID 1 (process creation) with parent-child anomalies (e.g., Office/browser spawning powershell/cmd), auditd execve on Linux. Mitigation: Constrained Language Mode, AppLocker/WDAC, disable unnecessary interpreters."
+  },
+  {
+    "id": "mitre-t1078",
+    "title": "MITRE ATT&CK T1078: Valid Accounts",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1078]",
+    "tags": ["identity", "iam", "mfa", "impossible-travel", "detection"],
+    "lite": true,
+    "content": "Using legitimately obtained credentials (cloud, domain, local, default) to bypass perimeter controls. Detection: monitor anomalous login geo/ASN, off-hours admin sign-ins, MFA fatigue bursts, new API key creation (CloudTrail/Entra ID/Windows Event 4624/4672). Mitigation: phishing-resistant MFA, least privilege, short-lived IAM tokens/OIDC, conditional access."
+  },
+  {
+    "id": "mitre-t1110",
+    "title": "MITRE ATT&CK T1110: Brute Force",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1110]",
+    "tags": ["password-spraying", "rate-limit", "auth", "detection"],
+    "lite": true,
+    "content": "Sub-techniques include guessing, password spraying, credential stuffing, and offline cracking. Detection: alert on high 4625/failed-login counts across many usernames from one IP (spray) or bursts per account. Mitigation: progressive backoff/lockout, MFA, bot defense, breached-password checks."
+  },
+  {
+    "id": "mitre-t1190",
+    "title": "MITRE ATT&CK T1190: Exploit Public-Facing Application",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1190]",
+    "tags": ["perimeter", "patching", "waf", "detection"],
+    "lite": true,
+    "content": "Targeting vulnerabilities in internet-exposed services (web servers, VPNs, APIs, databases). Detection: WAF anomaly logs, web server child processes spawning shells (Sysmon 1), unexpected outbound connections from DMZ hosts. Mitigation: rapid patch SLAs, minimal attack surface, network segmentation, hardened container images."
+  },
+  {
+    "id": "mitre-t1552",
+    "title": "MITRE ATT&CK T1552: Unsecured Credentials",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1552]",
+    "tags": ["secrets", "env", "cloud-metadata", "detection"],
+    "lite": true,
+    "content": "Discovering plaintext secrets in files, git history, bash history, env vars, or cloud instance metadata. Detection: file access auditing on .env/.ssh/.aws, DLP/secret scanners. Mitigation: OS keyring/Secrets Manager, IMDSv2 hop-limit 1, short-lived workload identity tokens, least-privilege IAM."
+  },
+  {
+    "id": "mitre-t1566",
+    "title": "MITRE ATT&CK T1566: Phishing (Defensive Overview)",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1566]",
+    "tags": ["email", "dmarc", "spf", "dkim", "detection"],
+    "lite": true,
+    "content": "Malicious attachments (T1566.001), links (T1566.002), or via third-party services (T1566.003). Mitigation: enforce SPF, DKIM, and DMARC p=reject, disable Office macros from internet (Mark of the Web), deploy FIDO2/WebAuthn MFA, sandbox attachments, isolate browser downloads."
+  },
+  {
+    "id": "mitre-t1071",
+    "title": "MITRE ATT&CK T1071: Application Layer Protocol",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1071]",
+    "tags": ["c2", "beaconing", "dns", "http", "wireshark"],
+    "lite": true,
+    "content": "Command-and-control traffic blending into standard protocols (HTTP/S, DNS, SMTP). Detection: analyze periodic inter-arrival times (beaconing), unusual JA3/JA4 TLS fingerprints, high-entropy/long DNS subdomains, rare User-Agents, egress to newly registered domains."
+  },
+  {
+    "id": "sigma-basics",
+    "title": "Sigma Detection Rule Syntax & Structure",
+    "category": "sigma",
+    "source": "SigmaHQ",
+    "citation": "[SIGMA]",
+    "tags": ["siem", "yaml", "detection-engineering", "blue-team"],
+    "lite": true,
+    "content": "Sigma is a vendor-agnostic YAML format for SIEM log detections compiled via pySigma/sigma-cli to Splunk, Elastic, KQL, or QRadar. Required sections: title, logsource (category/product/service), detection (named selection maps + condition expression like 'selection and not filter'), level (informational/low/medium/high/critical), falsepositives, tags (e.g., attack.execution, attack.t1059.001). Always test against benign baseline logs to cut false positives."
+  },
+  {
+    "id": "yara-basics",
+    "title": "YARA / YARA-X Rule Syntax & Static Triage",
+    "category": "yara",
+    "source": "YARA Docs",
+    "citation": "[YARA]",
+    "tags": ["yara", "yara-x", "static-analysis", "forensics", "ctf-re"],
+    "lite": true,
+    "content": "YARA matches files/memory against structured text/hex/regex patterns. Structure: rule Name { meta: author/description strings: $a = \"text\" ascii wide $b = { 4D 5A ?? ?? } condition: uint16(0) == 0x5A4D and filesize < 5MB and ($a or $b) }. Best practices: anchor with magic bytes/filesize/math.entropy, avoid overly generic short strings, validate with yara-x against benign samples before deploying."
+  },
+  {
+    "id": "ctf-forensics-magic",
+    "title": "CTF Forensics: Common File Magic Headers",
+    "category": "ctf_forensics",
+    "source": "Nexus CTF Study Pack",
+    "citation": "[CTF-MAGIC]",
+    "tags": ["forensics", "magic-bytes", "pcap", "flag-triage", "ctf"],
+    "lite": true,
+    "content": "Verify real file type by header bytes rather than extension: PNG (89 50 4E 47 0D 0A 1A 0A), JPEG (FF D8 FF), PDF (25 50 44 46), ZIP/DOCX/JAR/APK (50 4B 03 04), GZIP (1F 8B), RAR (52 61 72 21), ELF (7F 45 4C 46), PE/EXE/DLL (4D 5A), SQLite (53 51 4C 69 74 65 20 66), PCAP (D4 C3 B2 A1 or A1 B2 C3 D4), PCAPNG (0A 0D 0D 0A). Read-only triage: file, xxd/hexdump, binwalk (list mode), exiftool, strings -n 6."
+  },
+  {
+    "id": "ctf-wireshark-filters",
+    "title": "Wireshark / tshark Display Filter Cheat Sheet",
+    "category": "ctf_forensics",
+    "source": "Nexus CTF Study Pack",
+    "citation": "[CTF-PCAP]",
+    "tags": ["wireshark", "tshark", "pcap", "network", "forensics", "ctf"],
+    "lite": true,
+    "content": "Read-only PCAP triage filters: http.request or http.response; http.request.method == \"POST\"; dns.qry.name contains \"example\"; tls.handshake.type == 1 (ClientHello SNI); tcp.flags.syn == 1 && tcp.flags.ack == 0; ip.addr == 10.0.0.1; frame contains \"flag\"; smb2 or ftp. CLI summary: tshark -r capture.pcap -q -z io,phs (protocol hierarchy), -z conv,tcp (conversations), -T fields -e dns.qry.name."
+  },
+  {
+    "id": "ctf-crypto-encodings",
+    "title": "CTF Crypto: Encoding Identification & Math Theory",
+    "category": "ctf_crypto",
+    "source": "Nexus CTF Study Pack",
+    "citation": "[CTF-CRYPTO]",
+    "tags": ["crypto", "base64", "hex", "xor", "rsa", "aes", "ctf"],
+    "lite": true,
+    "content": "Quick identification: Hex (only 0-9a-f, even length), Base32 (A-Z2-7, = padding), Base64 (A-Za-z0-9+/=, len mod 4 == 0), Base64URL (- and _), URL encoding (%XX), ROT13/Caesar (shifted alphabet, letter freq preserved), Morse (./-), Single-byte XOR (byte frequency analysis against ASCII space/e/t). Theory checks: RSA pitfalls (small e without padding, reused modulus, close primes p/q, Wiener small d); AES pitfalls (ECB block repetition, reused GCM/CTR nonce, CBC padding oracle theory)."
+  },
+  {
+    "id": "ctf-re-static",
+    "title": "Static Reverse Engineering Checklist (ELF / PE / Mach-O)",
+    "category": "ctf_re",
+    "source": "Nexus CTF Study Pack",
+    "citation": "[CTF-RE]",
+    "tags": ["reverse-engineering", "elf", "pe", "asm", "rea", "capa", "floss", "ctf"],
+    "lite": true,
+    "content": "Safe static triage order (never execute untrusted binaries on host): 1) Hash (sha256sum) + file type/arch/endianness. 2) Sections & entropy (>7.2 hints compression/encryption/packing). 3) Imports/exports (network, crypto, file, process APIs). 4) Strings (strings, floss for obfuscated/stack strings). 5) Capability hints (capa, yara-x). 6) Disassemble entry/main in Ghidra/radare2/REA clean-room. Calling conventions: x86-64 SysV (rdi,rsi,rdx,rcx,r8,r9), Win64 (rcx,rdx,r8,r9), ARM64 (x0-x7)."
+  },
+  {
+    "id": "ctf-web-audit",
+    "title": "Web & API Authorized Bug-Audit Checklist (WSTG / ASVS)",
+    "category": "ctf_web",
+    "source": "OWASP WSTG Summary",
+    "citation": "[CTF-WEB]",
+    "tags": ["web", "api", "jwt", "oauth", "cors", "wstg", "bug-finding", "ctf"],
+    "lite": true,
+    "content": "Structured audit sequence for authorized labs/CTFs: 1) Map routes, OpenAPI specs, JS bundles, robots.txt, and source-maps. 2) Check security headers (CSP, HSTS, X-Frame-Options, CORS Access-Control-Allow-Origin + Allow-Credentials). 3) Inspect auth & session tokens (JWT alg header handling, exp/aud/iss verification, cookie flags HttpOnly/Secure/SameSite). 4) Review input-to-sink paths in source (SQL, templates, file paths, URL fetchers, DOM innerHTML). 5) Check object-level auth on ID params (BOLA/IDOR) and role checks on state mutations."
+  },
+  {
+    "id": "ctf-code-review",
+    "title": "Static Source-Code Auditing (Semgrep / Bandit / ast-grep)",
+    "category": "memory_safety",
+    "source": "Nexus Study Pack",
+    "citation": "[STATIC-AUDIT]",
+    "tags": ["semgrep", "bandit", "ast-grep", "sast", "code-review", "bug-finding"],
+    "lite": true,
+    "content": "Fast defensive SAST workflow: run Bandit for Python (eval, exec, pickle, shell=True, weak hashes, hardcoded secrets), Semgrep with OWASP rulesets for multi-language taint/patterns, ast-grep for fast structural AST queries, clippy/cargo-audit for Rust, eslint-plugin-security for JS/TS. Always manually trace source -> sanitizer -> sink to eliminate false positives before writing remediation."
+  },
+  {
+    "id": "ctf-osint-passive",
+    "title": "Public OSINT Passive Research Checklist",
+    "category": "ctf_osint",
+    "source": "Nexus CTF Study Pack",
+    "citation": "[CTF-OSINT]",
+    "tags": ["osint", "dns", "ct-logs", "exif", "whois", "passive", "ctf"],
+    "lite": true,
+    "content": "Authorized passive-only methodology using public records: DNS records (A, AAAA, MX, TXT/SPF/DMARC, NS), WHOIS/RDAP registration metadata, Certificate Transparency logs (crt.sh) for public hostnames, Wayback Machine snapshots, public Git commits/history, image EXIF/metadata (exiftool) on provided challenge files, reverse image lookup. Respect scope and privacy laws at all times."
+  },
+  {
+    "id": "proto-jwt-defense",
+    "title": "JWT Security Verification Checklist",
+    "category": "protocols",
+    "source": "RFC 8725 / OWASP",
+    "citation": "[RFC-8725]",
+    "tags": ["jwt", "oauth", "auth", "api", "web"],
+    "lite": true,
+    "content": "Common JWT validation bugs: accepting alg=none, asymmetric/symmetric key confusion (RS256 vs HS256), skipping signature verification (decode instead of verify), ignoring exp/nbf/iss/aud, trusting unvalidated jku/kid headers, storing sensitive PII in base64url payload (signed != encrypted). Fix: pin exact expected algorithm server-side, validate iss/aud/exp/nbf, keep secrets high-entropy, use JWE if confidentiality is required."
+  },
+  {
+    "id": "proto-oauth-pkce",
+    "title": "OAuth 2.1 + PKCE Security Essentials",
+    "category": "protocols",
+    "source": "OAuth 2.1 Draft / RFC 7636",
+    "citation": "[OAUTH-PKCE]",
+    "tags": ["oauth", "pkce", "auth", "mobile", "redirect-uri"],
+    "lite": true,
+    "content": "Always use Authorization Code flow with PKCE (S256 code_challenge) for mobile, SPA, and public clients. Match redirect_uri with exact string comparison (no open wildcards). Validate cryptographic state parameter to prevent login CSRF. Store refresh tokens only in OS Keystore/Keychain, never plain localStorage or URL fragments."
+  },
+  {
+    "id": "proto-tls-hardening",
+    "title": "TLS 1.3 & Transport Security Hardening",
+    "category": "protocols",
+    "source": "RFC 8446 / Mozilla SSL",
+    "citation": "[RFC-8446]",
+    "tags": ["tls", "https", "hsts", "certificates", "networking"],
+    "lite": true,
+    "content": "Prefer TLS 1.3 (drops RSA key exchange, CBC ciphers, SHA-1, compression; guarantees forward secrecy via ECDHE). Keep TLS 1.2 only with AEAD suites (ECDHE-GCM/ChaCha20-Poly1305) if legacy clients need it. Enable HSTS (Strict-Transport-Security: max-age=31536000; includeSubDomains), automate cert renewal, never disable TLS verification in production HTTP clients."
+  },
+  {
+    "id": "mitre-t1547-persistence",
+    "title": "MITRE ATT&CK T1547: Boot or Logon Autostart (Defensive)",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1547]",
+    "tags": ["persistence", "windows", "registry", "systemd", "detection"],
+    "lite": false,
+    "content": "Autostart mechanisms include Windows Run/RunOnce registry keys (T1547.001), Startup folders, Linux systemd user services, cron jobs, and macOS LaunchAgents. Detection: Sysmon Event IDs 12/13/14 (registry), 11 (file create in Startup), autoruns baseline diffing. Mitigation: least privilege (standard user accounts), WDAC/AppLocker, alert on unexpected autorun additions."
+  },
+  {
+    "id": "mitre-t1486-ransomware",
+    "title": "MITRE ATT&CK T1486: Data Encrypted for Impact (Defense)",
+    "category": "mitre",
+    "source": "MITRE ATT&CK",
+    "citation": "[MITRE-T1486]",
+    "tags": ["ransomware", "backup", "ir", "detection"],
+    "lite": false,
+    "content": "Bulk file encryption/disruption attacks. Detection: spike in file write/rename entropy, shadow copy deletion commands (vssadmin/wbadmin), anomalous SMB access patterns. Mitigation: immutable offline 3-2-1 backups tested regularly, network segmentation, MFA everywhere, EDR tamper protection, incident-response containment playbook."
+  },
+  {
+    "id": "mem-mitigations",
+    "title": "Binary & OS Exploitation Mitigations (ASLR/DEP/CFG/Canary)",
+    "category": "memory_safety",
+    "source": "Nexus Study Pack",
+    "citation": "[BIN-MITIGATIONS]",
+    "tags": ["aslr", "dep", "nx", "pie", "relro", "cfg", "canary", "ctf-pwn"],
+    "lite": true,
+    "content": "Core defense-in-depth binary protections (inspect via checksec/readelf/dumpbin): NX/DEP marks stack/heap non-executable; ASLR/PIE randomizes base addresses; Stack Canaries detect sequential stack overwrites before RET; Full RELRO marks GOT read-only; CFI/CFG/CET validates indirect control-flow targets; Sandboxing (seccomp/AppContainer) restricts post-bug syscall reach."
+  }
+]

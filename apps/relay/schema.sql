@@ -32,3 +32,15 @@ CREATE TABLE IF NOT EXISTS desktop_heartbeat (
   vram_mb INTEGER NOT NULL DEFAULT 0,
   last_seen_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS file_transfers (
+  id TEXT PRIMARY KEY,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_file_transfers_expires
+  ON file_transfers (expires_at);

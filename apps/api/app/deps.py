@@ -35,6 +35,7 @@ from app.jobs.search_engine import JobSearchEngine
 from app.llm.provider import LLMProvider
 from app.mobile.relay_sync import CloudRelaySync
 from app.models.db import create_db_engine
+from app.rag.cyber_corpus import CyberCorpusStore
 from app.rag.vector_store import LocalVectorStore
 from app.sharing.composer import AchievementShareComposer
 
@@ -80,6 +81,7 @@ class AppContainer:
                 self.settings.meshpool_model = str(vault_cfg["meshpool_model"]).strip()
         self.engine = create_db_engine(self.vault.db_path)
         self.vectors = LocalVectorStore(self.vault.vectors_dir)
+        self.cyber_corpus = CyberCorpusStore(self.vault.db_path.parent / "cyber_corpus.db")
         from app.memory.global_task_seeds import seed_global_playbooks
 
         seed_global_playbooks(self.vectors)

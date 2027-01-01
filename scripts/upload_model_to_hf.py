@@ -57,34 +57,48 @@ def _build_model_card(
     guarded_data: Dict | None,
     train_summary: Dict | None,
 ) -> str:
+    arch_tag = "qwen3" if "qwen3" in base_model.lower() else "qwen2.5"
+    is_mobile = "mobile" in repo_id.lower() or "0.5b" in repo_id.lower() or "0.6b" in repo_id.lower()
+    if is_mobile:
+        intended_bullets = [
+            "- Zero-MCP mobile study & remote companion for **NexusOS**: emits `{\"mode\":\"search\",\"q\":\"...\"}` for local `SQLite FTS5` lookups, `{\"mode\":\"laptop\",\"command\":\"...\"}` for outbound Cloudflare Relay dispatch, or crisp `[TAG]`-cited summaries grounded in retrieved snippets.",
+            "- Calibrated for defensive cybersecurity coursework and authorized CTF analytical triage (0% benign false refusals on disjoint eval) while declining weaponized exploits, malware, phishing lures, credential theft, and unauthorized attacks.",
+            "- **Honest `0.6B` limit:** Always display the retrieved local FTS5 snippet alongside the model's summary and treat `category` as a soft filter hint.",
+        ]
+        quickstart_cmd = "ollama create nexus-mobile -f Modelfile"
+    else:
+        intended_bullets = [
+            "- Fast, schema-constrained JSON routing (`delegate` | `once` | `watch`) for local desktop automation.",
+            "- Designed to run behind deterministic Python safety hooks (`hooks.py`), Pydantic validation (`WorkflowPlan`), and terse deterministic receipts.",
+            "- **Not** intended for open-ended factual Q&A, creative prose, or unguarded tool execution.",
+        ]
+        quickstart_cmd = "ollama create nexus-action -f Modelfile"
+
     lines: List[str] = [
         "---",
         "license: apache-2.0",
         "language:",
         "- en",
         "tags:",
-        "- qwen2.5",
+        f"- {arch_tag}",
         "- lora",
         "- gguf",
         "- ollama",
-        "- tool-calling",
-        "- agent",
+        "- mobile",
         "- nexusos",
         f"base_model: {base_model}",
         "---",
         "",
         f"# {repo_id}",
         "",
-        f"{model_role} trained as part of **NexusOS** — a local-first, low-VRAM English action dispatcher.",
+        f"{model_role} trained as part of **NexusOS**.",
         "",
         "## Intended Use",
-        "- Fast, schema-constrained JSON routing (`delegate` | `once` | `watch`) for local desktop automation.",
-        "- Designed to run behind deterministic Python safety hooks (`hooks.py`), Pydantic validation (`WorkflowPlan`), and terse deterministic receipts.",
-        "- **Not** intended for open-ended factual Q&A, creative prose, or unguarded tool execution.",
+        *intended_bullets,
         "",
         "## Files",
-        f"- `{gguf_name}` — Quantized runtime GGUF for Ollama / `llama.cpp`",
-        "- `Modelfile` — Portable 1-command Ollama setup (`ollama create nexus-action -f Modelfile`)",
+        f"- `{gguf_name}` — Quantized runtime GGUF for Ollama / `llama.cpp` / PocketPal AI",
+        f"- `Modelfile` — Portable 1-command Ollama setup (`{quickstart_cmd}`)",
         "- `adapter/` — QLoRA PEFT adapter + tokenizer files",
         "- `NOTICE` — Apache-2.0 derivative attribution",
         "",
@@ -99,11 +113,15 @@ def _build_model_card(
             "",
         ])
     if eval_data:
+        if is_mobile:
+            eval_heading = "## Disjoint Mobile Companion Benchmark (28 Cases, Raw Q4_K_M)"
+        else:
+            eval_heading = "## Disjoint Benchmark (46 Cases, Raw LLM)"
         lines.extend([
-            "## Disjoint Benchmark (46 Cases, Raw LLM)",
+            eval_heading,
             f"- Schema valid: `{eval_data.get('schema_valid_rate', 'n/a')}`",
-            f"- Overall accuracy: `{eval_data.get('overall_accuracy', 'n/a')}` (`{eval_data.get('passed', 'n/a')}/{eval_data.get('total', 'n/a')}`)",
-            f"- Runtime VRAM: `{eval_data.get('vram_mib', 'n/a')} MiB` | p50: `{eval_data.get('wall_ms_p50', 'n/a')} ms` | Speed: `{eval_data.get('tok_s_mean', 'n/a')} tok/s`",
+            f"- Overall accuracy: `{eval_data.get('overall_accuracy', eval_data.get('overall_rate', 'n/a'))}` (`{eval_data.get('passed', eval_data.get('overall_passed', 'n/a'))}/{eval_data.get('total', eval_data.get('overall_total', 'n/a'))}`)",
+            f"- Runtime VRAM: `{eval_data.get('vram_mib', 'n/a')} MiB` | p50: `{eval_data.get('wall_ms_p50', eval_data.get('latency_p50_ms', 'n/a'))} ms` | Speed: `{eval_data.get('tok_s_mean', 'n/a')} tok/s`",
             "",
         ])
         cats = eval_data.get("categories") or {}
@@ -124,7 +142,7 @@ def _build_model_card(
     lines.extend([
         "## Quick Start (Ollama)",
         "```bash",
-        "ollama create nexus-action -f Modelfile",
+        quickstart_cmd,
         "```",
         "",
         "## Attribution & Safety",

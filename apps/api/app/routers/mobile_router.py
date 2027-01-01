@@ -8,15 +8,18 @@ Every command executes locally on NEXUS Desktop through:
 Attention Context Pruner -> Laya System 1 -> Policy Gate -> System 2 (qwen2.5:3b).
 """
 
+import ipaddress
 import socket
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from app.deps import AppContainer, get_container, get_session
 from app.live.local_voice import detect_local_models
+from app.mobile.relay_sync import validate_shareable_file
 from app.models.db import ApprovalItem, ChatMessage, RemoteCommand, utc_now_iso
 from app.voice.stt import clean_dictation_text, unload_whisper
 
@@ -32,6 +35,47 @@ class RelayConfigRequest(BaseModel):
 class MobileCommandRequest(BaseModel):
     command: str
     device_name: str = "NEXUS Mobile"
+
+
+class MobileSearchRequest(BaseModel):
+    query: str
+    category: Optional[str] = None
+    limit: int = 6
+    fetch_url: Optional[str] = None
+
+
+class MobileShareFileRequest(BaseModel):
+    file_path: str
+    ttl_sec: int = 3600
+
+
+def _validate_public_https_url(raw_url: str) -> str:
+    """Strictly allow public https:// URLs only (blocks SSRF / private / loopback IPs)."""
+    url = (raw_url or "").strip()
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="fetch_url must be a valid public https:// URL.")
+    host = parsed.hostname.strip().lower()
+    if host in {"localhost", "localhost.localdomain", "metadata.google.internal"}:
+        raise HTTPException(status_code=400, detail="Blocked private/internal host.")
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Unable to resolve host: {host}") from exc
+    if not infos:
+        raise HTTPException(status_code=400, detail=f"Host resolved to no addresses: {host}")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise HTTPException(status_code=400, detail=f"Blocked non-public IP for host: {host}")
+    return url
 
 
 def _detect_lan_ip() -> str:
@@ -148,6 +192,97 @@ def relay_config(
 @router.post("/relay/sync")
 def relay_sync_now(container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
     return container.relay.run_sync(is_start_check=False)
+
+
+@router.get("/corpus/stats")
+def mobile_corpus_stats(container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
+    """Return offline SQLite FTS5 corpus stats (zero MCP)."""
+    return {
+        "mode": "local_sqlite_fts5_zero_mcp",
+        **container.cyber_corpus.stats(),
+        "fetcher_status": container.blood_browser.status(),
+    }
+
+
+def _run_mobile_search(
+    container: AppContainer,
+    query: str,
+    *,
+    category: Optional[str] = None,
+    limit: int = 6,
+    fetch_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    results = container.cyber_corpus.search(query, category=category, limit=limit)
+    out: Dict[str, Any] = {
+        "ok": True,
+        "mode": "local_sqlite_fts5_zero_mcp",
+        "query": query,
+        "category": category or "",
+        "count": len(results),
+        "results": results,
+    }
+    if fetch_url:
+        safe_url = _validate_public_https_url(fetch_url)
+        fetched = container.blood_browser.fetch_public(safe_url, max_chars=2400)
+        if fetched.get("ok"):
+            text = str(fetched.get("text") or "")
+            out["web_fetch"] = {
+                "ok": True,
+                "engine": fetched.get("engine", "blood_browser"),
+                "url": safe_url,
+                "untrusted_content": f"<untrusted_data source=\"{safe_url}\">\n{text}\n</untrusted_data>",
+            }
+        else:
+            out["web_fetch"] = {
+                "ok": False,
+                "engine": fetched.get("engine", ""),
+                "error": str(fetched.get("error") or "fetch_failed"),
+            }
+    return out
+
+
+@router.get("/search")
+def mobile_search_get(
+    q: str = Query(default="", max_length=300),
+    category: Optional[str] = Query(default=None, max_length=40),
+    limit: int = Query(default=6, ge=1, le=20),
+    fetch_url: Optional[str] = Query(default=None, max_length=500),
+    container: AppContainer = Depends(get_container),
+) -> Dict[str, Any]:
+    return _run_mobile_search(container, q, category=category, limit=limit, fetch_url=fetch_url)
+
+
+@router.post("/search")
+def mobile_search_post(
+    payload: MobileSearchRequest,
+    container: AppContainer = Depends(get_container),
+) -> Dict[str, Any]:
+    return _run_mobile_search(
+        container,
+        payload.query,
+        category=payload.category,
+        limit=payload.limit,
+        fetch_url=payload.fetch_url,
+    )
+
+
+@router.post("/relay/share-file")
+def mobile_relay_share_file(
+    payload: MobileShareFileRequest,
+    container: AppContainer = Depends(get_container),
+) -> Dict[str, Any]:
+    """Validate and upload a safe file (<= 25 MB, no secrets/executables) to Relay R2 (1-hr TTL)."""
+    ok, reason, resolved = validate_shareable_file(
+        Path(payload.file_path),
+        vault_root=container.vault.root,
+    )
+    if not ok or resolved is None:
+        raise HTTPException(status_code=400, detail=reason)
+    res = container.relay.upload_relay_file(resolved, ttl_sec=payload.ttl_sec)
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=str(res.get("error") or "relay_upload_failed"))
+    container.vault.append_audit("relay_file_shared", {"name": resolved.name, "bytes": resolved.stat().st_size, "file_id": res.get("file_id", "")})
+    return res
 
 
 @router.post("/command")

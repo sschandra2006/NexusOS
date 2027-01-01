@@ -1,5 +1,5 @@
-const CACHE = 'nexus-mobile-v1';
-const ASSETS = ['/mobile', '/mobile/manifest.json'];
+const CACHE = 'nexus-mobile-v2';
+const ASSETS = ['/mobile', '/mobile/manifest.json', '/mobile/cyber_seed.json'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));

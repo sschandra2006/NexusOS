@@ -135,6 +135,13 @@ if _MOBILE_DIR.exists():
     def serve_mobile_root():
         return FileResponse(str(_MOBILE_DIR / "index.html"))
 
+    @app.get("/mobile/cyber_seed.json")
+    def serve_mobile_cyber_seed():
+        seed = REPO_ROOT / "apps" / "api" / "app" / "rag" / "data" / "cyber_seed.json"
+        if seed.is_file():
+            return FileResponse(str(seed), media_type="application/json")
+        return JSONResponse(status_code=404, content={"detail": "Seed not found"})
+
     @app.get("/mobile/{asset_path:path}")
     def serve_mobile_asset(asset_path: str):
         candidate = (_MOBILE_DIR / asset_path).resolve()

@@ -4,6 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Model: nexus-action-1.5b](https://img.shields.io/badge/HuggingFace-nexus--action--1.5b-FFD21E.svg)](https://huggingface.co/sschandra2006/nexus-action-1.5b)
+[![Model: nexus-mobile-0.5b](https://img.shields.io/badge/HuggingFace-nexus--mobile--0.5b-FFD21E.svg)](https://huggingface.co/sschandra2006/nexus-mobile-0.5b)
 [![Windows Installer](https://img.shields.io/badge/Download-Windows_.exe-0078D4.svg)](../../releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](apps/api/requirements.txt)
 [![Rust](https://img.shields.io/badge/Rust-3_Crates-000000.svg?logo=rust)](crates/)
@@ -15,6 +16,11 @@
 2. Double-click → *Install* → launch NexusOS (`Alt+Space` global hotkey).
 3. On first run, NexusOS **auto-detects your RAM & GPU VRAM** and sets up [`nexus-action-1.5b`](https://huggingface.co/sschandra2006/nexus-action-1.5b) (`Q4_K_M`, **`1,033 MiB` VRAM**, **`105.8 tok/s`**, **`413.9 ms` p50** hardened, **`8/8` safety**, **`0/16` benign false refusals**).
    > *Unsigned beta builds show Windows SmartScreen — click **More info → Run anyway** (verify against `SHA256SUMS.txt` on the release page).*
+
+### Mobile Companion (Android `.apk`, Zero-MCP)
+- **Model:** [`nexus-mobile-0.5b`](https://huggingface.co/sschandra2006/nexus-mobile-0.5b) (`Qwen3-0.6B` QLoRA, `Q4_K_M`, **`378 MB`**, **`511.7 MiB` VRAM**, **`205.8 tok/s`**, **`136.7 ms` p50**, **`28/28`** disjoint eval, **`0/5`** benign false refusals).
+- **Offline Study Corpus:** `SQLite WAL + FTS5 BM25 + json1` (`scripts/build_cyber_corpus.py`) covering OWASP Top 10, CWE, MITRE ATT&CK, Sigma, YARA, Protocols, and analytical CTF/competition triage checklists — **zero MCP**.
+- **Relay & Share Sheet:** Optional Cloudflare R2 1-hour temp file handoff (`/api/relay/files`) + Capacitor Android wrapper (`apps/mobile-android/`) and CI workflow (`.github/workflows/release-android.yml`).
 
 ### Local MCP Connectors (1-Click, App-Only)
 Inside the native desktop app (**Dashboard → Local MCP Connectors**), click **Add** on **Kaggle** (`https://www.kaggle.com/mcp`), **Cloudflare**, **GitHub**, optional **REA**, or any **`+ Custom`** HTTPS MCP endpoint:
@@ -79,8 +85,9 @@ NexusOS/
 │   ├── api/            # FastAPI backend, agent loop, tools, and 27 pytest suites
 │   ├── web/            # React + TypeScript + Vite dashboard
 │   ├── desktop/        # Windows desktop app & floating mic launcher
-│   ├── mobile/         # Lightweight mobile PWA companion
-│   └── relay/          # Optional relay worker (wrangler.jsonc + SQL schema)
+│   ├── mobile/         # Lightweight mobile PWA companion (Relay + Offline Cyber Search)
+│   ├── mobile-android/ # Capacitor Android .apk wrapper (offline seed + Share Sheet)
+│   └── relay/          # Optional relay worker (D1 + optional R2 1-hr file handoff)
 ├── crates/
 │   ├── nexus-desktop/  # Native desktop integration crate
 │   ├── nexus-infer/    # Rust inference acceleration crate

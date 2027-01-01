@@ -1,0 +1,13 @@
+{
+  "appId": "org.nexusos.mobile",
+  "appName": "NEXUS Mobile",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

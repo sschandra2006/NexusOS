@@ -15,10 +15,12 @@ Security model:
   * Deduplicated strictly by `cloud_id` in local SQLite (`RemoteCommand`).
 """
 
+import mimetypes
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from sqlmodel import Session, select
 
@@ -30,6 +32,47 @@ from app.live.local_actions import (
 )
 from app.models.db import ChatMessage, RemoteCommand, utc_now_iso
 from app.voice.stt import clean_dictation_text
+
+
+_BLOCKED_SHARE_EXTS = frozenset({
+    ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".msi", ".scr",
+    ".com", ".pif", ".dll", ".sys", ".key", ".pem", ".pfx", ".p12", ".kdbx",
+    ".env", ".sqlite", ".db",
+})
+_BLOCKED_NAME_HINTS = (".env", "id_rsa", "id_ed25519", "master.key", "oauth_token", "secrets")
+MAX_RELAY_FILE_BYTES = 25 * 1024 * 1024
+
+
+def validate_shareable_file(
+    raw_path: Path,
+    *,
+    vault_root: Path,
+    max_bytes: int = MAX_RELAY_FILE_BYTES,
+) -> Tuple[bool, str, Optional[Path]]:
+    """Reject secrets, executables, oversized files, and vault/secrets paths before Relay upload."""
+    try:
+        resolved = raw_path.expanduser().resolve(strict=True)
+    except Exception:
+        return False, "File does not exist or cannot be resolved.", None
+    if not resolved.is_file():
+        return False, "Path is not a regular file.", None
+
+    secrets_dir = (vault_root.resolve() / "secrets")
+    if resolved == secrets_dir or secrets_dir in resolved.parents:
+        return False, "Blocked: files inside personal/secrets/ cannot be shared.", None
+
+    low_name = resolved.name.lower()
+    if low_name.startswith(".env") or any(h in low_name for h in _BLOCKED_NAME_HINTS):
+        return False, f"Blocked sensitive filename pattern: {resolved.name}", None
+    if resolved.suffix.lower() in _BLOCKED_SHARE_EXTS:
+        return False, f"Blocked file extension for relay sharing: {resolved.suffix}", None
+
+    size = resolved.stat().st_size
+    if size <= 0:
+        return False, "File is empty.", None
+    if size > max_bytes:
+        return False, f"File exceeds {round(max_bytes / (1024 * 1024), 1)} MB limit.", None
+    return True, "ok", resolved
 
 
 def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
@@ -106,6 +149,34 @@ class CloudRelaySync:
             self._http.close()
         except Exception:
             pass
+
+    def upload_relay_file(self, file_path: Path, *, ttl_sec: int = 3600) -> Dict[str, Any]:
+        """Upload a validated file (<= 25 MB) to Relay R2 with auto-expiry metadata."""
+        url, tok = self._relay_creds()
+        if not (url and tok):
+            return {"ok": False, "error": "relay_not_configured"}
+        safe_ttl = max(300, min(86400, int(ttl_sec or 3600)))
+        mime = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        try:
+            data = file_path.read_bytes()
+            r = self._http.post(
+                f"{url}/api/relay/files",
+                content=data,
+                headers={
+                    "Authorization": f"Bearer {tok}",
+                    "Content-Type": mime,
+                    "X-File-Name": file_path.name,
+                    "X-TTL-Sec": str(safe_ttl),
+                },
+                timeout=30.0,
+            )
+            payload = r.json() if r.content else {}
+            if r.status_code >= 300:
+                return {"ok": False, "status_code": r.status_code, "error": str(payload.get("error") or f"http_{r.status_code}")}
+            return {"ok": True, **payload}
+        except Exception as exc:
+            self.last_error = f"file_upload_failed: {str(exc)[:120]}"
+            return {"ok": False, "error": self.last_error}
 
     def send_heartbeat(self, state: str = "idle") -> bool:
         url, tok = self._relay_creds()

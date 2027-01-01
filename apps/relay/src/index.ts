@@ -15,10 +15,28 @@ export interface Env {
   DB: D1Database;
   MOBILE_TOKEN: string;
   DESKTOP_TOKEN: string;
+  /** Optional Cloudflare R2 bucket for 1-hour encrypted/temp laptop -> phone file handoff. */
+  FILES?: R2Bucket;
 }
 
 const MAX_COMMAND_CHARS = 2000;
 const DEFAULT_TTL_HOURS = 12;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const BLOCKED_FILE_EXTS = new Set([
+  '.exe', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.jse', '.msi', '.scr',
+  '.com', '.pif', '.dll', '.sys', '.key', '.pem', '.pfx', '.p12', '.kdbx',
+  '.env', '.sqlite', '.db',
+]);
+
+function safeFilename(raw: string | null): string {
+  const base = String(raw || 'file.bin').replace(/[/\\]/g, '_').replace(/[\r\n\0"<>:|?*]/g, '_').trim();
+  return (base || 'file.bin').slice(0, 120);
+}
+
+function fileExt(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 ? name.slice(dot).toLowerCase() : '';
+}
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -344,15 +362,93 @@ export default {
       return json({ ok: updated, updated, id, status }, updated ? 200 : 409);
     }
 
+    // --- Optional R2 temp file handoff (Desktop uploads, Mobile downloads, 1-hr default TTL) ---
+    if (path === '/api/relay/files' && method === 'POST') {
+      if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      if (!env.FILES) return json({ error: 'r2_not_configured' }, 501);
+      const declaredLen = Number(request.headers.get('Content-Length') || '0');
+      if (declaredLen > MAX_FILE_BYTES) {
+        return json({ error: 'File exceeds 25 MB limit' }, 413);
+      }
+      const fname = safeFilename(request.headers.get('X-File-Name'));
+      if (BLOCKED_FILE_EXTS.has(fileExt(fname)) || fname.toLowerCase().startsWith('.env')) {
+        return json({ error: 'Blocked file type for relay transfer' }, 400);
+      }
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_FILE_BYTES) {
+        return json({ error: 'Invalid file size (must be 1..26214400 bytes)' }, 400);
+      }
+      const ttlSec = Math.max(300, Math.min(86400, Number(request.headers.get('X-TTL-Sec') || 3600) || 3600));
+      const now = new Date();
+      const expiresIso = new Date(now.getTime() + ttlSec * 1000).toISOString();
+      const fileId = crypto.randomUUID();
+      const mime = String(request.headers.get('Content-Type') || 'application/octet-stream').slice(0, 120);
+      await env.FILES.put(fileId, bytes, {
+        httpMetadata: { contentType: mime },
+        customMetadata: { filename: fname, expires_at: expiresIso },
+      });
+      await env.DB.prepare(
+        `INSERT INTO file_transfers (id, filename, content_type, size_bytes, expires_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+      )
+        .bind(fileId, fname, mime, bytes.byteLength, expiresIso, now.toISOString())
+        .run();
+      console.log(JSON.stringify({ event: 'file_uploaded', fileId, sizeBytes: bytes.byteLength, ttlSec }));
+      return json({
+        file_id: fileId,
+        filename: fname,
+        size_bytes: bytes.byteLength,
+        expires_at: expiresIso,
+        download_path: `/api/relay/files/${fileId}`,
+      }, 201);
+    }
+
+    const fileMatch = path.match(/^\/api\/relay\/files\/([^/]+)$/);
+    if (fileMatch && method === 'GET') {
+      if (!(await bearerEquals(auth, env.MOBILE_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      if (!env.FILES) return json({ error: 'r2_not_configured' }, 501);
+      let fileId: string;
+      try { fileId = decodeURIComponent(fileMatch[1]); } catch { return json({ error: 'Invalid file id' }, 400); }
+      const meta = await env.DB.prepare(
+        `SELECT id, filename, content_type, expires_at FROM file_transfers WHERE id = ?1`
+      )
+        .bind(fileId)
+        .first<{ id: string; filename: string; content_type: string; expires_at: string }>();
+      if (!meta || meta.expires_at < new Date().toISOString()) {
+        return json({ error: 'File expired or not found' }, 404);
+      }
+      const obj = await env.FILES.get(fileId);
+      if (!obj) return json({ error: 'File object missing' }, 404);
+      return new Response(obj.body, {
+        headers: {
+          'Content-Type': meta.content_type || 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${safeFilename(meta.filename)}"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
     return json({ error: 'Not found' }, 404);
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    const nowIso = new Date().toISOString();
     const cutoff = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
     await env.DB.prepare(
       `DELETE FROM command_queue WHERE status IN ('completed', 'blocked', 'failed', 'expired') AND updated_at < ?1`
     )
       .bind(cutoff)
       .run();
+    if (env.FILES) {
+      const expired = await env.DB.prepare(
+        `SELECT id FROM file_transfers WHERE expires_at < ?1 LIMIT 200`
+      )
+        .bind(nowIso)
+        .all<{ id: string }>();
+      for (const row of expired.results ?? []) {
+        await env.FILES.delete(row.id);
+      }
+      await env.DB.prepare(`DELETE FROM file_transfers WHERE expires_at < ?1`).bind(nowIso).run();
+    }
   },
 };
