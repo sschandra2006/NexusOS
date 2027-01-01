@@ -254,11 +254,12 @@ class CommandOrchestrator:
         else:
             allow_gui_actions_for_turn = allow_gui_actions
 
-        # 1d. Feature-flagged L3 single-model action dispatcher (`nexus-action:1.5b-r4` + L2 guardrails)
+        # 1d. Feature-flagged L3 single-model action dispatcher (`nexus-action:1.5b-r5` + L2 guardrails)
         if (
             getattr(self.container.settings, "nexus_dispatcher_enabled", False)
             and harness_res.final_route != "chat_draft"
             and not multistep_browser
+            and self.container.llm.active_provider() != "llamacpp"
         ):
             from app.core.dispatcher import dispatch_command_json
 

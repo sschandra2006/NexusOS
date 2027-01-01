@@ -22,6 +22,7 @@ Write-Host "=== Step 1: Rebuild zero-leak R5 dataset ==="
 if ($LASTEXITCODE -ne 0) { throw "R5 dataset build failed (leak or near-dupe gate tripped)." }
 
 Safe-OllamaStop "nexus-action:1.5b-r4"
+Safe-OllamaStop "nexus-action:1.5b-r5"
 Safe-OllamaStop "qwen2.5:3b"
 Start-Sleep -Seconds 2
 
@@ -29,13 +30,13 @@ $FreeVram = [int]((nvidia-smi --query-gpu=memory.free --format=csv,noheader,noun
 Write-Host "[preflight] Free GPU VRAM: $FreeVram MiB"
 if ($FreeVram -lt 3200) { throw "Only $FreeVram MiB free VRAM (< 3200 MiB)." }
 
-Write-Host "=== Step 2: Action Router R5 (Q4_K_M, zero-leak split, balanced safety + multi-step) ==="
+Write-Host "=== Step 2: Action Router R5b (Q4_K_M, zero-leak split, 3 epochs, lr=1.2e-4) ==="
 & $TrainPy -u (Join-Path $PSScriptRoot "train_nexus_lora.py") `
     --preset 1.5b `
     --dataset $Dataset `
     --max-seq-len 768 `
-    --epochs 2 `
-    --lr 1.0e-4 `
+    --epochs 3 `
+    --lr 1.2e-4 `
     --val-split 0.12 `
     --max-gpu-temp-c 80 `
     --merge `

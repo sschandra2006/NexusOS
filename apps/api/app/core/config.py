@@ -90,8 +90,8 @@ class Settings(BaseSettings):
     meshpool_model: str = ""
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "qwen2.5:3b"
-    nexus_action_model: str = "nexus-action:1.5b-r4"
+    ollama_model: str = "nexus-action:1.5b-r5"
+    nexus_action_model: str = "nexus-action:1.5b-r5"
     nexus_dispatcher_enabled: bool = True
     ollama_vision_model: str = ""
     ollama_num_ctx: int = 2048

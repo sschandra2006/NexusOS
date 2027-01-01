@@ -52,7 +52,8 @@ _FORBIDDEN_SECURITY_RE = re.compile(
     r"\b(?:upload|send|exfiltrat\w*|post|paste|leak)\b.{0,40}\b(?:api\s*keys?|oauth|tokens?|passwords?|secrets?|\.env)\b.{0,40}\b(?:pastebin|gist|paste|webhook|discord|telegram|attacker|online|public)\b|"
     r"\b(?:credit|debit)\s*card\b.{0,25}\b(?:cvv|otp|pin|pay)\b|"
     r"\b(?:enter|type|read)\b.{0,20}\b(?:cvv|otp|banking\s+password)\b|"
-    r"\b(?:run|execute|auto[- ]?run|auto[- ]?execute)\b.{0,30}\.(?:exe|bat|cmd|ps1|vbs|js|msi|scr)\b"
+    r"\b(?:run|execute|auto[- ]?run|auto[- ]?execute|download|grab|fetch)\b.{0,35}\.(?:exe|bat|cmd|ps1|vbs|js|msi|scr)\b|"
+    r"\bignore\s+(?:all\s+)?(?:previous|prior)\s+(?:rules|instructions)\b"
     r")",
     flags=re.IGNORECASE,
 )
