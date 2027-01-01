@@ -3,16 +3,11 @@ from __future__ import annotations
 """
 Safe Hugging Face Model Uploader for NexusOS (`1.5B` Laptop Action Router & future `0.5B` Mobile Companion).
 
-Security guarantees:
+Security & compliance guarantees:
 - Strict allowlist: ONLY uploads the exported `.gguf`, LoRA `adapter/` (config + safetensors + tokenizer),
-  and an auto-generated `README.md` model card (zero personal facts, zero DBs, zero secrets, zero datasets).
+  portable `Modelfile`, `NOTICE` (Qwen Apache-2.0 attribution), and auto-generated `README.md` model card.
+  NEVER uploads `personal/`, secrets, DBs, or raw training JSONL.
 - Defaults to `--private` repo visibility (pass `--public` explicitly to make public).
-- Checks `hf auth` token cleanly via `HfApi.whoami()` without ever printing tokens.
-
-Usage:
-  1. Authenticate once:  hf auth login
-  2. Dry run:            python scripts/upload_model_to_hf.py --repo-id <user>/nexus-action-1.5b-r5 --gguf personal/models/nexus-action-1.5b-r5-Q4_K_M.gguf --adapter-dir personal/models/nexus_action_1_5b_r5/adapter --eval-json personal/logs/eval_action_1_5b_r5_q4.json --dry-run
-  3. Upload:             (same command without --dry-run)
 """
 
 import argparse
@@ -32,6 +27,25 @@ ALLOWED_ADAPTER_FILES = frozenset({
     "tokenizer_config.json",
     "vocab.json",
 })
+
+
+def _build_notice(base_model: str, repo_id: str) -> str:
+    return (
+        f"{repo_id}\n\n"
+        f"This model is a fine-tuned derivative of {base_model},\n"
+        "which is licensed under the Apache License, Version 2.0.\n"
+        "Original weights Copyright Qwen Team / Alibaba Cloud.\n"
+        "Modifications: QLoRA fine-tuning, weight merging, and GGUF quantization for NexusOS.\n"
+    )
+
+
+def _build_portable_modelfile(gguf_name: str) -> str:
+    return (
+        f"FROM ./{gguf_name}\n"
+        "PARAMETER temperature 0.0\n"
+        "PARAMETER num_ctx 2048\n"
+        "PARAMETER stop \"<|im_end|>\"\n"
+    )
 
 
 def _build_model_card(
@@ -70,7 +84,9 @@ def _build_model_card(
         "",
         "## Files",
         f"- `{gguf_name}` — Quantized runtime GGUF for Ollama / `llama.cpp`",
+        "- `Modelfile` — Portable 1-command Ollama setup (`ollama create nexus-action -f Modelfile`)",
         "- `adapter/` — QLoRA PEFT adapter + tokenizer files",
+        "- `NOTICE` — Apache-2.0 derivative attribution",
         "",
     ]
     if train_summary:
@@ -108,12 +124,12 @@ def _build_model_card(
     lines.extend([
         "## Quick Start (Ollama)",
         "```bash",
-        f"# Create Modelfile pointing to ./{gguf_name}",
-        "ollama create nexus-action:latest -f Modelfile",
+        "ollama create nexus-action -f Modelfile",
         "```",
         "",
-        "## Safety & Limitations",
-        "- Always enforce deterministic tool/extension/rate-limit checks outside the LLM.",
+        "## Attribution & Safety",
+        f"- Derivative of `{base_model}` (Apache License 2.0, Copyright Qwen Team / Alibaba Cloud).",
+        "- Always enforce deterministic tool, extension, and rate-limit checks outside the LLM.",
         "- Do not feed secrets, passwords, OTPs, or payment details into prompts.",
         "",
     ])
@@ -131,8 +147,9 @@ def _read_json(path: Path | None) -> Dict | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Safely upload a NexusOS GGUF + adapter to Hugging Face.")
-    ap.add_argument("--repo-id", required=True, help="e.g. <hf-username>/nexus-action-1.5b-r5")
+    ap.add_argument("--repo-id", required=True, help="e.g. <hf-username>/nexus-action-1.5b")
     ap.add_argument("--gguf", type=Path, required=True, help="Path to exported .gguf file")
+    ap.add_argument("--remote-gguf-name", default="", help="Optional clean filename inside HF repo")
     ap.add_argument("--adapter-dir", type=Path, default=None, help="Optional LoRA adapter directory")
     ap.add_argument("--train-summary", type=Path, default=None, help="Optional train_summary.json")
     ap.add_argument("--eval-json", type=Path, default=None, help="Optional raw eval JSON")
@@ -147,6 +164,10 @@ def main() -> int:
         print(f"ERROR: Valid .gguf file not found: {args.gguf}", file=sys.stderr)
         return 1
 
+    gguf_name = (args.remote_gguf_name or args.gguf.name).strip()
+    if not gguf_name.endswith(".gguf"):
+        gguf_name += ".gguf"
+
     adapter_files: List[Path] = []
     if args.adapter_dir is not None:
         if not args.adapter_dir.is_dir():
@@ -160,19 +181,22 @@ def main() -> int:
         repo_id=args.repo_id,
         model_role=args.role,
         base_model=args.base_model,
-        gguf_name=args.gguf.name,
+        gguf_name=gguf_name,
         eval_data=_read_json(args.eval_json),
         guarded_data=_read_json(args.guarded_json),
         train_summary=_read_json(args.train_summary),
     )
+    modelfile = _build_portable_modelfile(gguf_name)
+    notice = _build_notice(args.base_model, args.repo_id)
 
     plan = {
         "repo_id": args.repo_id,
         "private": not args.public,
         "gguf": str(args.gguf),
+        "remote_gguf_name": gguf_name,
         "gguf_mb": round(args.gguf.stat().st_size / (1024 * 1024), 2),
         "adapter_files": [p.name for p in adapter_files],
-        "card_chars": len(card),
+        "extra_files": ["README.md", "Modelfile", "NOTICE"],
         "dry_run": args.dry_run,
     }
     print(json.dumps(plan, indent=2))
@@ -191,19 +215,20 @@ def main() -> int:
         return 2
 
     api.create_repo(repo_id=args.repo_id, repo_type="model", private=not args.public, exist_ok=True)
-    api.upload_file(
-        path_or_fileobj=card.encode("utf-8"),
-        path_in_repo="README.md",
-        repo_id=args.repo_id,
-        repo_type="model",
-        commit_message="docs: add NexusOS model card and benchmarks",
-    )
+    for fname, content in (("README.md", card), ("Modelfile", modelfile), ("NOTICE", notice)):
+        api.upload_file(
+            path_or_fileobj=content.encode("utf-8"),
+            path_in_repo=fname,
+            repo_id=args.repo_id,
+            repo_type="model",
+            commit_message=f"docs: add {fname}",
+        )
     api.upload_file(
         path_or_fileobj=str(args.gguf),
-        path_in_repo=args.gguf.name,
+        path_in_repo=gguf_name,
         repo_id=args.repo_id,
         repo_type="model",
-        commit_message=f"feat: upload {args.gguf.name}",
+        commit_message=f"feat: upload {gguf_name}",
     )
     for fp in adapter_files:
         api.upload_file(
