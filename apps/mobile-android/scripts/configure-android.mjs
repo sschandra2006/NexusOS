@@ -60,11 +60,10 @@ if (!appGradle.includes('kotlin-stdlib')) {
   );
 }
 if (!appGradle.includes('kotlinOptions')) {
-  const javaMatch = appGradle.match(/sourceCompatibility\s+JavaVersion\.VERSION_(\d+)/);
-  const jvmTarget = javaMatch ? javaMatch[1] : '17';
+  // Capacitor 7 targets Java 21 via generated capacitor.build.gradle; match it explicitly.
   appGradle = appGradle.replace(
     /android\s*\{/,
-    `android {\n    kotlinOptions {\n        jvmTarget = '${jvmTarget}'\n    }`
+    `android {\n    kotlinOptions {\n        jvmTarget = '21'\n    }`
   );
 }
 if (hasLlamaSrc && !appGradle.includes('nexus_llama_jni') && !appGradle.includes('../../../cpp/CMakeLists.txt')) {
