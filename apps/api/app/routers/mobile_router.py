@@ -19,6 +19,8 @@ from sqlmodel import Session, select
 
 from app.deps import AppContainer, get_container, get_session
 from app.live.local_voice import detect_local_models
+from app.mobile.crypto_e2ee import generate_e2ee_key
+from app.mobile.discovery import detect_lan_ip
 from app.mobile.relay_sync import validate_shareable_file
 from app.models.db import ApprovalItem, ChatMessage, RemoteCommand, utc_now_iso
 from app.voice.stt import clean_dictation_text, unload_whisper
@@ -47,6 +49,10 @@ class MobileSearchRequest(BaseModel):
 class MobileShareFileRequest(BaseModel):
     file_path: str
     ttl_sec: int = 3600
+
+
+class PairExchangeRequest(BaseModel):
+    code: str
 
 
 def _validate_public_https_url(raw_url: str) -> str:
@@ -79,12 +85,7 @@ def _validate_public_https_url(raw_url: str) -> str:
 
 
 def _detect_lan_ip() -> str:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("10.255.255.255", 1))
-            return s.getsockname()[0]
-    except Exception:
-        return "127.0.0.1"
+    return detect_lan_ip()
 
 
 @router.get("/status")
@@ -120,14 +121,75 @@ def mobile_status(
 def mobile_pair_info(container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
     ip = _detect_lan_ip()
     port = container.settings.nexus_api_port
+    lan_url = f"http://{ip}:{port}"
+    relay_url = (container.settings.nexus_relay_url or "").strip().rstrip("/")
+    auth_req = bool(container.settings.nexus_remote_token.strip())
+    has_e2ee = bool((container.secrets.keyring.get_secret("nexus_relay_e2ee_key") or "").strip())
     return {
         "lan_ip": ip,
-        "mobile_url_lan": f"http://{ip}:{port}/mobile",
+        "lan_url": lan_url,
+        "mobile_url_lan": f"{lan_url}/mobile",
         "mobile_url_local": f"http://127.0.0.1:{port}/mobile",
-        "auth_required": bool(container.settings.nexus_remote_token.strip()),
-        "mic_note": "Mobile browsers allow mic capture on localhost or HTTPS (use mkcert or Tailscale HTTPS for LAN voice).",
+        "relay_url": relay_url,
+        "device_fingerprint": container.device_fingerprint,
+        "mdns": container.discovery.status(),
+        "auth_required": auth_req,
+        "e2ee_configured": has_e2ee,
+        "pairing_code_active": container.pairing_codes.has_active_code(),
+        "qr_payload": {
+            "v": 1,
+            "lan_url": lan_url,
+            "relay_url": relay_url,
+            "fingerprint": container.device_fingerprint,
+            "auth_required": auth_req,
+        },
+        "mic_note": "Mobile browsers allow mic capture on localhost or HTTPS (use Tailscale HTTPS or Cloudflare Relay for voice).",
         "mode": "100% local — Desktop acts as master switch",
     }
+
+
+@router.post("/pair/code")
+def mobile_issue_pair_code(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
+    """Localhost-only: issue a single-use 6-digit pairing code (valid 5 min, max 5 guesses)."""
+    client_host = (request.client.host if request.client else "").strip().lower()
+    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        raise HTTPException(status_code=403, detail="Pairing codes can only be generated locally on Desktop.")
+    return {
+        **container.pairing_codes.issue(),
+        "device_fingerprint": container.device_fingerprint,
+    }
+
+
+@router.post("/pair/exchange")
+def mobile_exchange_pair_code(
+    payload: PairExchangeRequest,
+    container: AppContainer = Depends(get_container),
+) -> Dict[str, Any]:
+    """Exchange a valid 1-time 6-digit code for the remote token + optional E2EE key."""
+    if not container.pairing_codes.exchange(payload.code):
+        raise HTTPException(status_code=401, detail="Invalid, expired, or locked pairing code.")
+    ip = _detect_lan_ip()
+    port = container.settings.nexus_api_port
+    return {
+        "ok": True,
+        "lan_url": f"http://{ip}:{port}",
+        "relay_url": (container.settings.nexus_relay_url or "").strip().rstrip("/"),
+        "device_fingerprint": container.device_fingerprint,
+        "remote_token": container.settings.nexus_remote_token.strip(),
+        "e2ee_key": (container.secrets.keyring.get_secret("nexus_relay_e2ee_key") or "").strip(),
+    }
+
+
+@router.post("/relay/e2ee/rotate")
+def mobile_rotate_e2ee_key(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
+    """Localhost-only: rotate the AES-256-GCM E2EE key stored strictly in SecretVault."""
+    client_host = (request.client.host if request.client else "").strip().lower()
+    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        raise HTTPException(status_code=403, detail="Localhost only.")
+    new_key = generate_e2ee_key()
+    container.secrets.keyring.set_secret("nexus_relay_e2ee_key", new_key)
+    container.vault.append_audit("relay_e2ee_key_rotated", {"bytes": 32})
+    return {"ok": True, "e2ee_configured": True}
 
 
 @router.get("/history")

@@ -32,10 +32,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build offline cyber_corpus_lite.db
+      - name: Build single-file offline cyber_corpus_lite.db (DELETE journal)
         run: python scripts/build_cyber_corpus.py --out-dir apps/mobile-android/assets
 
-      - name: Install Capacitor & sync web bundle
+      - name: Install Capacitor, sync web bundle, native Kotlin plugins & DB asset
         working-directory: apps/mobile-android
         run: |
           npm install
@@ -43,20 +43,40 @@ jobs:
           npx cap add android
           mkdir -p android/app/src/main/assets
           cp assets/cyber_corpus_lite.db android/app/src/main/assets/cyber_corpus_lite.db
+          node scripts/sync-web.mjs
           npx cap sync android
 
-      - name: Assemble debug APK
+      - name: Build APK (signed release if keystore secrets configured, else debug)
         working-directory: apps/mobile-android/android
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > release.keystore
+            ./gradlew assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$(pwd)/release.keystore" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASS"
+            rm -f release.keystore
+          else
+            ./gradlew assembleDebug --no-daemon
+          fi
 
       - name: Stage APK + SHA256SUMS
         run: |
           mkdir -p dist
           VER="${GITHUB_REF_NAME#mobile-}"
           if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="v1.0.0"; fi
-          cp apps/mobile-android/android/app/build/outputs/apk/debug/app-debug.apk "dist/NexusMobile-${VER}.apk"
+          if [ -f apps/mobile-android/android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp apps/mobile-android/android/app/build/outputs/apk/release/app-release.apk "dist/NexusMobile-${VER}.apk"
+          else
+            cp apps/mobile-android/android/app/build/outputs/apk/debug/app-debug.apk "dist/NexusMobile-${VER}.apk"
+          fi
           sha256sum "dist/NexusMobile-${VER}.apk" > dist/SHA256SUMS.txt
 
       - name: Upload APK artifact

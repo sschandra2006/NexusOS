@@ -30,6 +30,7 @@ from app.live.local_actions import (
     execute_safe_local_action,
     parse_safe_local_action,
 )
+from app.mobile.crypto_e2ee import decrypt_command
 from app.models.db import ChatMessage, RemoteCommand, utc_now_iso
 from app.voice.stt import clean_dictation_text
 
@@ -265,6 +266,18 @@ class CloudRelaySync:
     def _process_one(self, item: Dict[str, Any], is_start_check: bool) -> Dict[str, Any]:
         cloud_id = str(item.get("id") or "").strip()
         raw_cmd = str(item.get("command_text") or "").strip()
+        payload_enc = bool(item.get("payload_enc"))
+        nonce = str(item.get("nonce") or "").strip()
+        if payload_enc:
+            e2ee_key = (self.container.secrets.keyring.get_secret("nexus_relay_e2ee_key") or "").strip()
+            if not (e2ee_key and nonce):
+                self._post_result(cloud_id, "failed", "Encrypted command received but E2EE key/nonce missing.", "e2ee_gate", "missing_key")
+                return {"cloud_id": cloud_id, "status": "failed", "reason": "missing_e2ee_key"}
+            try:
+                raw_cmd = decrypt_command(raw_cmd, nonce, e2ee_key)
+            except Exception:
+                self._post_result(cloud_id, "failed", "Encrypted command failed AES-256-GCM authentication.", "e2ee_gate", "bad_tag")
+                return {"cloud_id": cloud_id, "status": "failed", "reason": "e2ee_auth_failed"}
         cmd = clean_dictation_text(raw_cmd)
         device_id = str(item.get("device_id") or "mobile")[:80]
         created_at = item.get("created_at")

@@ -37,13 +37,23 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    import logging
+
+    log = logging.getLogger("nexus.api")
     container = get_container()
+    if container.settings.nexus_api_host in {"0.0.0.0", "::"} and not container.settings.nexus_remote_token.strip():
+        log.warning(
+            "NEXUS_API_HOST=%s without NEXUS_REMOTE_TOKEN! Set a strong NEXUS_REMOTE_TOKEN before exposing on LAN.",
+            container.settings.nexus_api_host,
+        )
+    container.discovery.start()
     sched = NexusScheduler(container)
     sched.start()
     try:
         yield
     finally:
         sched.stop()
+        container.discovery.stop()
         for closer in (
             getattr(container.lane_queue, "close", None),
             getattr(container.desktop, "close", None),
@@ -80,7 +90,11 @@ app.add_middleware(
 async def remote_token_auth_middleware(request: Request, call_next):
     """When NEXUS_REMOTE_TOKEN is configured, require Bearer auth on remote /api/* requests."""
     token = settings.nexus_remote_token.strip()
-    if token and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+    if (
+        token
+        and request.url.path.startswith("/api/")
+        and request.url.path not in {"/api/health", "/api/mobile/pair/exchange"}
+    ):
         client_host = (request.client.host if request.client else "").strip().lower()
         is_loopback = client_host in {"127.0.0.1", "::1", "localhost"}
         if not is_loopback:

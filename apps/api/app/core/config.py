@@ -131,6 +131,7 @@ class Settings(BaseSettings):
     nexus_relay_token: str = ""
     nexus_relay_poll_sec: int = 20
     nexus_relay_stale_gui_sec: int = 1800
+    nexus_mdns_enabled: bool = True
 
     # Lazy hardware auto-unload timeouts (0 MB idle VRAM goal)
     nexus_whisper_idle_unload_sec: int = 300

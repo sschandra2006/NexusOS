@@ -33,6 +33,11 @@ from app.desktop.takeover import TakeoverGuard
 from app.jobs.resume_builder import RoleResumeBuilder
 from app.jobs.search_engine import JobSearchEngine
 from app.llm.provider import LLMProvider
+from app.mobile.discovery import (
+    NexusMdnsAdvertiser,
+    PairingCodeManager,
+    compute_device_fingerprint,
+)
 from app.mobile.relay_sync import CloudRelaySync
 from app.models.db import create_db_engine
 from app.rag.cyber_corpus import CyberCorpusStore
@@ -171,6 +176,14 @@ class AppContainer:
         self.agent_loop = AgentLoop(self.llm, self.browser_engine, self.desktop_engine)
         self.orchestrator = CommandOrchestrator(self)
         self.relay = CloudRelaySync(self)
+        self.pairing_codes = PairingCodeManager()
+        self.device_fingerprint = compute_device_fingerprint(str(self.vault.root), self.settings.nexus_api_port)
+        self.discovery = NexusMdnsAdvertiser(
+            port=self.settings.nexus_api_port,
+            fingerprint=self.device_fingerprint,
+            has_relay=self.relay.is_configured(),
+            enabled=self.settings.nexus_mdns_enabled,
+        )
 
     def db_session(self) -> Generator[Session, None, None]:
         with Session(self.engine) as session:

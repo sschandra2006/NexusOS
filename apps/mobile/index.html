@@ -178,6 +178,20 @@
         <div id="approvalsList"></div>
       </div>
 
+      <div id="setupCard" class="card">
+        <div class="small" style="font-weight:600;color:#f4f4f5;margin-bottom:6px;">Option A — Model &amp; Auto-Connect Setup</div>
+        <div id="modelStatus" class="small" style="margin-bottom:8px;">On-device model: checking... (or use PocketPal AI with <code>nexus-mobile-0.5b-Q4_K_M.gguf</code>, 378 MB).</div>
+        <div class="row" style="margin-bottom:8px;">
+          <input id="pairCodeInput" inputmode="numeric" maxlength="6" placeholder="6-digit desktop pair code" style="flex:1;font-size:13px;" />
+          <button type="button" id="pairCodeBtn" class="primary">Pair</button>
+        </div>
+        <div class="row" style="flex-wrap:wrap;">
+          <button type="button" id="dlModelBtn" style="font-size:12px;padding:8px 10px;">Download 0.5B GGUF</button>
+          <button type="button" id="batteryBtn" style="font-size:12px;padding:8px 10px;">Battery Unrestricted</button>
+        </div>
+        <div id="pairMsg" class="small" style="margin-top:6px;"></div>
+      </div>
+
       <div class="card">
         <button id="stopBtn" class="stop">EMERGENCY STOP DESKTOP</button>
         <div class="small" style="margin-top:8px;text-align:center;">
@@ -414,6 +428,15 @@
       const cat = els.searchCategory.value;
       els.searchResults.textContent = 'Searching offline index...';
       try {
+        const nativeFts = window.Capacitor?.Plugins?.FtsCorpus;
+        if (nativeFts) {
+          const nd = await nativeFts.search({ query: q, category: cat || null, limit: 8 });
+          if (nd && nd.ok && nd.results && nd.results.length) {
+            els.corpusMeta.textContent = 'On-device SQLite FTS5 · zero MCP';
+            renderSearchRows(nd.results, 'On-device SQLite FTS5 (zero MCP)');
+            return;
+          }
+        }
         const d = await apiFetch('/api/mobile/search', {
           method: 'POST',
           body: JSON.stringify({ query: q, category: cat || null, limit: 8 }),
@@ -479,6 +502,88 @@
       r.start();
     });
 
+    // Option A Native Capacitor Plugin Hooks (gracefully degrade in plain browser PWA)
+    const plugins = window.Capacitor?.Plugins || {};
+    const pairCodeInput = document.getElementById('pairCodeInput');
+    const pairCodeBtn = document.getElementById('pairCodeBtn');
+    const pairMsg = document.getElementById('pairMsg');
+    const modelStatus = document.getElementById('modelStatus');
+    const dlModelBtn = document.getElementById('dlModelBtn');
+    const batteryBtn = document.getElementById('batteryBtn');
+
+    if (pairCodeBtn) {
+      pairCodeBtn.addEventListener('click', async () => {
+        const code = (pairCodeInput.value || '').trim();
+        if (!/^\d{6}$/.test(code)) { pairMsg.textContent = 'Enter a 6-digit code generated on Desktop.'; return; }
+        pairMsg.textContent = 'Pairing...';
+        try {
+          const d = await apiFetch('/api/mobile/pair/exchange', { method: 'POST', body: JSON.stringify({ code }) });
+          if (d.remote_token) localStorage.setItem(tokenKey, d.remote_token);
+          if (d.lan_url && !localStorage.getItem(baseKey)) localStorage.setItem(baseKey, d.lan_url);
+          pairMsg.textContent = `Paired with desktop (${d.device_fingerprint})!`;
+          pairCodeInput.value = '';
+          refresh();
+        } catch (err) {
+          pairMsg.textContent = 'Pair failed: ' + err.message;
+        }
+      });
+    }
+
+    async function refreshModelStatus() {
+      if (!plugins.ModelSetup) {
+        modelStatus.innerHTML = 'Browser PWA mode — load <code>sschandra2006/nexus-mobile-0.5b</code> (378 MB Q4_K_M) in PocketPal AI or install the Android APK.';
+        return;
+      }
+      try {
+        const s = await plugins.ModelSetup.status();
+        modelStatus.textContent = s.installed
+          ? `On-device GGUF ready (${Math.round((s.sizeBytes || 0) / 1048576)} MB, SHA-256 verified)`
+          : `Model not downloaded yet (378 MB GGUF, free: ${Math.round((s.freeBytes || 0) / 1048576)} MB).`;
+      } catch (e) {
+        modelStatus.textContent = 'Model status unavailable: ' + e.message;
+      }
+    }
+
+    if (dlModelBtn) {
+      dlModelBtn.addEventListener('click', async () => {
+        if (!plugins.ModelSetup) {
+          window.open('https://huggingface.co/sschandra2006/nexus-mobile-0.5b', '_blank');
+          return;
+        }
+        dlModelBtn.disabled = true;
+        modelStatus.textContent = 'Downloading nexus-mobile-0.5b-Q4_K_M.gguf (SHA-256 checked)...';
+        try {
+          plugins.ModelSetup.addListener?.('downloadProgress', (ev) => {
+            if (ev.pct >= 0) modelStatus.textContent = `Downloading: ${ev.pct}%`;
+          });
+          await plugins.ModelSetup.downloadModel({});
+          refreshModelStatus();
+        } catch (e) {
+          modelStatus.textContent = 'Download error: ' + e.message;
+        } finally {
+          dlModelBtn.disabled = false;
+        }
+      });
+    }
+
+    if (batteryBtn) {
+      batteryBtn.addEventListener('click', async () => {
+        if (plugins.BatteryGuide) await plugins.BatteryGuide.openSettings();
+        else alert('On Vivo Funtouch OS: Settings -> Apps -> NEXUS Mobile -> Battery -> Unrestricted.');
+      });
+    }
+
+    if (plugins.NexusDiscovery) {
+      plugins.NexusDiscovery.addListener?.('desktopFound', (ev) => {
+        if (!localStorage.getItem(baseKey) && ev.url) {
+          localStorage.setItem(baseKey, ev.url);
+          if (pairMsg) pairMsg.textContent = `Auto-discovered laptop at ${ev.url} (${ev.fingerprint})`;
+        }
+      });
+      plugins.NexusDiscovery.start?.().catch(() => {});
+    }
+
+    refreshModelStatus();
     refresh();
     setInterval(() => { if (!document.hidden) refresh(); }, 5000);
   </script>

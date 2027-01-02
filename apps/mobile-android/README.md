@@ -1,20 +1,35 @@
-# NEXUS Mobile (Android `.apk`)
+# NEXUS Mobile — Option A Smart-Installer Android `.apk`
 
-Portable, zero-MCP companion app for NexusOS:
-- **Laptop Relay** — outbound-only HTTPS mailbox paired with `nexus-action-1.5b` on your PC (zero open ports).
-- **Offline Cybersecurity & CTF Search** — backed by `cyber_seed.json` / `cyber_corpus_lite.db` (`SQLite FTS5` BM25, zero MCP).
-- **Share Sheet** — hand off replies and relayed files straight to WhatsApp self-chat, Telegram, or Drive.
-- **Optional On-Device Model** — download `nexus-mobile-0.5b-Q4_K_M.gguf` from Hugging Face into **PocketPal AI** or pair with `llama.rn`.
+Portable, zero-MCP Android companion matching `NexusOS-Setup-1.0.0.exe` (`~25–45 MB` download, auto-downloads `nexus-mobile-0.5b-Q4_K_M.gguf` `378.33 MB` from Hugging Face on first run with SHA-256 verification).
 
-## Build `.apk` Locally or via GitHub Actions
+## Included Native Capacitor 7 Plugins (`native-plugins/`)
+| Plugin | Purpose |
+| :--- | :--- |
+| `ModelSetupPlugin.kt` | 1-tap HTTPS downloader for `nexus-mobile-0.5b-Q4_K_M.gguf` + streaming SHA-256 check (`d3868e77...bc5463e`) |
+| `FtsCorpusPlugin.kt` | Zero-MCP offline `SQLite FTS5` BM25 search over bundled `assets/cyber_corpus_lite.db` (`0.168 MB`, `DELETE` journal, `1.25×` soft category boost) |
+| `DiscoveryPlugin.kt` | Android `NsdManager` `_nexus._tcp.` auto-discovery (finds laptop on Wi-Fi automatically, zero secrets in TXT records) |
+| `LlamaEnginePlugin.kt` | JNI contract for `arm64-v8a` `llama.cpp` with validated R4 defaults (`temp=0.0`, `repeat_penalty=1.1`, `n_ctx=1024`, `n_threads=4`, `think=false`) |
+| `BluetoothBridgePlugin.kt` | Tier-3 offline fallback over Bluetooth Classic RFCOMM (`< 4 KB` JSON commands only, paired devices only) |
+| `BatteryGuidePlugin.kt` | 1-tap jump to Unrestricted Battery settings (important for Vivo Funtouch OS 14 / `V2338`) |
 
+## Build `.apk` (GitHub Actions or Local)
+
+```powershell
+# Automated CI build (unsigned debug APK, or signed release if keystore secrets are set)
+git tag mobile-v1.0.0
+git push origin mobile-v1.0.0
+```
+
+Optional GitHub Secrets for a signed release APK:
+`ANDROID_KEYSTORE_B64`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`.
+
+Local build:
 ```bash
 cd apps/mobile-android
 npm install
 npm run sync:web
 npx cap add android
+node scripts/sync-web.mjs
 npx cap sync android
 cd android && ./gradlew assembleDebug
 ```
-
-GitHub Actions workflow: `.github/workflows/release-android.yml` (triggers on `mobile-v*` tags or manual `workflow_dispatch`).
