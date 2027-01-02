@@ -32,10 +32,19 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Android NDK & CMake 3.22.1
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
+
+      - name: Checkout pinned llama.cpp (b13897)
+        run: |
+          mkdir -p apps/mobile-android/third_party
+          git clone --depth 1 --branch b13897 https://github.com/ggml-org/llama.cpp.git apps/mobile-android/third_party/llama.cpp
+
       - name: Build single-file offline cyber_corpus_lite.db (DELETE journal)
         run: python scripts/build_cyber_corpus.py --out-dir apps/mobile-android/assets
 
-      - name: Install Capacitor, sync web bundle, native Kotlin plugins & DB asset
+      - name: Install Capacitor, patch Kotlin/NDK/Manifest, sync plugins & DB asset
         working-directory: apps/mobile-android
         run: |
           npm install
@@ -43,6 +52,7 @@ jobs:
           npx cap add android
           mkdir -p android/app/src/main/assets
           cp assets/cyber_corpus_lite.db android/app/src/main/assets/cyber_corpus_lite.db
+          node scripts/configure-android.mjs
           node scripts/sync-web.mjs
           npx cap sync android
 
@@ -67,16 +77,19 @@ jobs:
             ./gradlew assembleDebug --no-daemon
           fi
 
-      - name: Stage APK + SHA256SUMS
+      - name: Stage APK, verify native lib & DB asset, write SHA256SUMS
         run: |
           mkdir -p dist
           VER="${GITHUB_REF_NAME#mobile-}"
-          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="v1.0.0"; fi
+          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="v1.1.0"; fi
           if [ -f apps/mobile-android/android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp apps/mobile-android/android/app/build/outputs/apk/release/app-release.apk "dist/NexusMobile-${VER}.apk"
+            APK_SRC=apps/mobile-android/android/app/build/outputs/apk/release/app-release.apk
           else
-            cp apps/mobile-android/android/app/build/outputs/apk/debug/app-debug.apk "dist/NexusMobile-${VER}.apk"
+            APK_SRC=apps/mobile-android/android/app/build/outputs/apk/debug/app-debug.apk
           fi
+          cp "$APK_SRC" "dist/NexusMobile-${VER}.apk"
+          echo "=== Verifying APK native lib & offline FTS5 DB ==="
+          unzip -l "dist/NexusMobile-${VER}.apk" | grep -E "libnexus_llama\.so|cyber_corpus_lite\.db|cyber_seed\.json"
           sha256sum "dist/NexusMobile-${VER}.apk" > dist/SHA256SUMS.txt
 
       - name: Upload APK artifact

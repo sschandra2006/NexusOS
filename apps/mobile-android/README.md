@@ -1,35 +1,23 @@
-# NEXUS Mobile — Option A Smart-Installer Android `.apk`
+# NEXUS Mobile `v1.1.0` — 100% Standalone Android `.apk` (Zero PocketPal AI)
 
-Portable, zero-MCP Android companion matching `NexusOS-Setup-1.0.0.exe` (`~25–45 MB` download, auto-downloads `nexus-mobile-0.5b-Q4_K_M.gguf` `378.33 MB` from Hugging Face on first run with SHA-256 verification).
+ChatGPT / OpenCode-style mobile app with **strictly separated `Chat 0.5B` vs `Laptop` tabs**, embedded **`llama.cpp` (`arm64-v8a` JNI)**, local **`SQLite FTS5`** offline study & chat history, typo/glitch resilience, and a **3-tier zero-MCP public web crawler**.
 
-## Included Native Capacitor 7 Plugins (`native-plugins/`)
-| Plugin | Purpose |
-| :--- | :--- |
-| `ModelSetupPlugin.kt` | 1-tap HTTPS downloader for `nexus-mobile-0.5b-Q4_K_M.gguf` + streaming SHA-256 check (`d3868e77...bc5463e`) |
-| `FtsCorpusPlugin.kt` | Zero-MCP offline `SQLite FTS5` BM25 search over bundled `assets/cyber_corpus_lite.db` (`0.168 MB`, `DELETE` journal, `1.25×` soft category boost) |
-| `DiscoveryPlugin.kt` | Android `NsdManager` `_nexus._tcp.` auto-discovery (finds laptop on Wi-Fi automatically, zero secrets in TXT records) |
-| `LlamaEnginePlugin.kt` | JNI contract for `arm64-v8a` `llama.cpp` with validated R4 defaults (`temp=0.0`, `repeat_penalty=1.1`, `n_ctx=1024`, `n_threads=4`, `think=false`) |
-| `BluetoothBridgePlugin.kt` | Tier-3 offline fallback over Bluetooth Classic RFCOMM (`< 4 KB` JSON commands only, paired devices only) |
-| `BatteryGuidePlugin.kt` | 1-tap jump to Unrestricted Battery settings (recommended on Samsung, Xiaomi, OnePlus, Vivo, Oppo, and other OEM Android skins) |
+## Native Components
+- **`cpp/`** — `CMakeLists.txt` + `nexus_llama_jni.cpp` (pinned `ggml-org/llama.cpp` **`b13897`**, `temp=0.0`, `repeat_penalty=1.1`, `n_ctx=1024`, `n_threads=4`, `think=false`, 4× repeat circuit breaker).
+- **`native-plugins/` (8 Capacitor Kotlin Plugins):**
+  - `LlamaEnginePlugin.kt` — embedded `libnexus_llama.so` inference
+  - `ModelSetupPlugin.kt` — 1-tap SHA-256 verified downloader for `nexus-mobile-0.5b-Q4_K_M.gguf` (`378.33 MB`)
+  - `FtsCorpusPlugin.kt` — offline `SQLite FTS5` BM25 study corpus (`cyber_corpus_lite.db`, zero MCP)
+  - `ChatHistoryPlugin.kt` — isolated local `chat_history.db` (`scope='chat'|'laptop'`, SQLite WAL + FTS5 + `.md` export)
+  - `WebCrawlerPlugin.kt` — `https://` SSRF-safe public crawler (static fetch → sandboxed OS `WebView`, 3-page cap, `<untrusted_data>`)
+  - `DiscoveryPlugin.kt` — Android `NsdManager` `_nexus._tcp.` auto-discovery
+  - `BluetoothBridgePlugin.kt` — paired-device RFCOMM `< 4 KB` offline fallback
+  - `BatteryGuidePlugin.kt` — 1-tap jump to OEM Unrestricted Battery settings
+- **`scripts/configure-android.mjs`** — auto-enables Kotlin, CMake NDK (`arm64-v8a`), manifest permissions, `network_security_config.xml`, and `MainActivity.kt` registration for all 8 plugins.
 
-## Build `.apk` (GitHub Actions or Local)
-
+## Release Build
 ```powershell
-# Automated CI build (unsigned debug APK, or signed release if keystore secrets are set)
-git tag mobile-v1.0.0
-git push origin mobile-v1.0.0
+git tag mobile-v1.1.0
+git push origin mobile-v1.1.0
 ```
-
-Optional GitHub Secrets for a signed release APK:
-`ANDROID_KEYSTORE_B64`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`.
-
-Local build:
-```bash
-cd apps/mobile-android
-npm install
-npm run sync:web
-npx cap add android
-node scripts/sync-web.mjs
-npx cap sync android
-cd android && ./gradlew assembleDebug
-```
+Optional GitHub Secrets for signed release APKs: `ANDROID_KEYSTORE_B64`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`.

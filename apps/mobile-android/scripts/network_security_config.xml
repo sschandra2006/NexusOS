@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Public internet MUST stay HTTPS only -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Optional plain HTTP allowed ONLY for local private LAN / loopback testing -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
