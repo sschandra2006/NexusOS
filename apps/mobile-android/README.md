@@ -10,7 +10,7 @@ Portable, zero-MCP Android companion matching `NexusOS-Setup-1.0.0.exe` (`~25–
 | `DiscoveryPlugin.kt` | Android `NsdManager` `_nexus._tcp.` auto-discovery (finds laptop on Wi-Fi automatically, zero secrets in TXT records) |
 | `LlamaEnginePlugin.kt` | JNI contract for `arm64-v8a` `llama.cpp` with validated R4 defaults (`temp=0.0`, `repeat_penalty=1.1`, `n_ctx=1024`, `n_threads=4`, `think=false`) |
 | `BluetoothBridgePlugin.kt` | Tier-3 offline fallback over Bluetooth Classic RFCOMM (`< 4 KB` JSON commands only, paired devices only) |
-| `BatteryGuidePlugin.kt` | 1-tap jump to Unrestricted Battery settings (important for Vivo Funtouch OS 14 / `V2338`) |
+| `BatteryGuidePlugin.kt` | 1-tap jump to Unrestricted Battery settings (recommended on Samsung, Xiaomi, OnePlus, Vivo, Oppo, and other OEM Android skins) |
 
 ## Build `.apk` (GitHub Actions or Local)
 

@@ -152,7 +152,7 @@ def mobile_pair_info(container: AppContainer = Depends(get_container)) -> Dict[s
 def mobile_issue_pair_code(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
     """Localhost-only: issue a single-use 6-digit pairing code (valid 5 min, max 5 guesses)."""
     client_host = (request.client.host if request.client else "").strip().lower()
-    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+    if client_host not in {"127.0.0.1", "::1", "localhost"}:
         raise HTTPException(status_code=403, detail="Pairing codes can only be generated locally on Desktop.")
     return {
         **container.pairing_codes.issue(),
@@ -184,7 +184,7 @@ def mobile_exchange_pair_code(
 def mobile_rotate_e2ee_key(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
     """Localhost-only: rotate the AES-256-GCM E2EE key stored strictly in SecretVault."""
     client_host = (request.client.host if request.client else "").strip().lower()
-    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+    if client_host not in {"127.0.0.1", "::1", "localhost"}:
         raise HTTPException(status_code=403, detail="Localhost only.")
     new_key = generate_e2ee_key()
     container.secrets.keyring.set_secret("nexus_relay_e2ee_key", new_key)

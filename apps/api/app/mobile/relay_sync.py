@@ -16,6 +16,7 @@ Security model:
 """
 
 import mimetypes
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -158,6 +159,7 @@ class CloudRelaySync:
             return {"ok": False, "error": "relay_not_configured"}
         safe_ttl = max(300, min(86400, int(ttl_sec or 3600)))
         mime = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        safe_hdr_name = re.sub(r"[^\x20-\x7e]|[\r\n\"\\/:*?<>|]", "_", file_path.name)[:120] or "file.bin"
         try:
             data = file_path.read_bytes()
             r = self._http.post(
@@ -166,7 +168,7 @@ class CloudRelaySync:
                 headers={
                     "Authorization": f"Bearer {tok}",
                     "Content-Type": mime,
-                    "X-File-Name": file_path.name,
+                    "X-File-Name": safe_hdr_name,
                     "X-TTL-Sec": str(safe_ttl),
                 },
                 timeout=30.0,

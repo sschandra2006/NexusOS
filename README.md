@@ -22,6 +22,11 @@
 - **Offline Study Corpus:** `SQLite WAL + FTS5 BM25 + json1` (`scripts/build_cyber_corpus.py`) covering OWASP Top 10, CWE, MITRE ATT&CK, Sigma, YARA, Protocols, and analytical CTF/competition triage checklists — **zero MCP**.
 - **Relay & Share Sheet:** Optional Cloudflare R2 1-hour temp file handoff (`/api/relay/files`) + Capacitor Android wrapper (`apps/mobile-android/`) and CI workflow (`.github/workflows/release-android.yml`).
 
+### Documentation & Security
+- **[Universal Setup Guide](docs/SETUP_GUIDE.md)** — step-by-step setup for **any** Windows laptop & **any** Android phone (`Windows .exe`, `Android .apk`, `PocketPal AI`, `mDNS` pairing, `Tailscale`, `Cloudflare Relay + R2`).
+- **[Security Policy & Threat Model](SECURITY.md)** — vault isolation, fail-closed LAN auth, SHA-256 model & MCP tool pinning, AES-256-GCM E2EE, SSRF & file-share guardrails.
+- **[Cloudflare Relay Guide](apps/relay/README.md)** — 4-command free-tier deployment (`D1` + optional `R2`).
+
 ### Local MCP Connectors (1-Click, App-Only)
 Inside the native desktop app (**Dashboard → Local MCP Connectors**), click **Add** on **Kaggle** (`https://www.kaggle.com/mcp`), **Cloudflare**, **GitHub**, optional **REA**, or any **`+ Custom`** HTTPS MCP endpoint:
 **Add → Permission Review → Vault Token (Windows Credential Manager) → Verify & SHA-256 Pinning** (halts automatically if a server mutates tool schemas). Export secret-free configs for Antigravity, Gemini CLI, Claude Code, Codex CLI, and VS Code in 1 click.

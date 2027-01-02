@@ -62,11 +62,16 @@ def test_pair_info_exchange_and_e2ee_relay_sync(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    remote_client = TestClient(app, client=("203.0.113.10", 50000))
     try:
         # mDNS advertiser never raises and never leaks tokens
         adv = NexusMdnsAdvertiser(port=8000, fingerprint="abc123def456", has_relay=True, enabled=False)
         assert adv.status()["fingerprint"] == "abc123def456"
+
+        # Non-loopback callers MUST NOT issue pairing codes or rotate E2EE keys
+        assert remote_client.post("/api/mobile/pair/code").status_code in {401, 403}
+        assert remote_client.post("/api/mobile/relay/e2ee/rotate").status_code in {401, 403}
 
         info = client.get("/api/mobile/pair-info")
         assert info.status_code == 200

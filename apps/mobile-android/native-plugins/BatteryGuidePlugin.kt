@@ -12,8 +12,8 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 
 /**
- * Helper for Android OEM battery limits (notably Vivo Funtouch OS 14 / V2338).
- * Lets the user jump straight to Unrestricted Battery settings in 1 tap.
+ * Helper for OEM Android battery limits (Samsung, Xiaomi, OnePlus, Vivo, Oppo, etc.).
+ * Lets any user jump straight to Unrestricted Battery settings in 1 tap.
  */
 @CapacitorPlugin(name = "BatteryGuide")
 class BatteryGuidePlugin : Plugin() {

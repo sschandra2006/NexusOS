@@ -544,6 +544,7 @@
       }
     }
 
+    let progressListenerBound = false;
     if (dlModelBtn) {
       dlModelBtn.addEventListener('click', async () => {
         if (!plugins.ModelSetup) {
@@ -553,9 +554,12 @@
         dlModelBtn.disabled = true;
         modelStatus.textContent = 'Downloading nexus-mobile-0.5b-Q4_K_M.gguf (SHA-256 checked)...';
         try {
-          plugins.ModelSetup.addListener?.('downloadProgress', (ev) => {
-            if (ev.pct >= 0) modelStatus.textContent = `Downloading: ${ev.pct}%`;
-          });
+          if (!progressListenerBound) {
+            progressListenerBound = true;
+            plugins.ModelSetup.addListener?.('downloadProgress', (ev) => {
+              if (ev.pct >= 0) modelStatus.textContent = `Downloading: ${ev.pct}%`;
+            });
+          }
           await plugins.ModelSetup.downloadModel({});
           refreshModelStatus();
         } catch (e) {
@@ -569,7 +573,7 @@
     if (batteryBtn) {
       batteryBtn.addEventListener('click', async () => {
         if (plugins.BatteryGuide) await plugins.BatteryGuide.openSettings();
-        else alert('On Vivo Funtouch OS: Settings -> Apps -> NEXUS Mobile -> Battery -> Unrestricted.');
+        else alert('On Android: Settings -> Apps -> NEXUS Mobile -> Battery -> Unrestricted (prevents OEM background killing).');
       });
     }
 
