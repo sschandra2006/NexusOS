@@ -1,6 +1,6 @@
 # `personal/` Vault Structure (Example Reference)
 
-All real user data lives in `F:\NexusOS\personal\`, which is ignored by `.gitignore`.  
+All real user data lives in `<NexusOS>/personal/`, which is ignored by `.gitignore`.  
 This `personal.example/` directory documents the layout safely for GitHub without storing any personal information.
 
 ```text

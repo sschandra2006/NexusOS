@@ -157,3 +157,14 @@ def test_relay_require_e2ee_blocks_plaintext_and_replay_keeps_attachment(tmp_pat
         rep = c.relay._process_one({"id": "rep-1", "command_text": "x", "payload_enc": 1, "nonce": "abc"}, is_start_check=False)
     assert rep["deduped"] is True
     assert posted.get("attachment", {}).get("file_id") == "f-99"
+
+
+def test_youtube_channel_planner_strips_trailing_channel_suffix():
+    from app.graph.planner import plan_youtube_graph
+
+    plan = plan_youtube_graph("Open YouTube and search about Example Creator YouTube channel and click a video of it")
+    assert plan is not None
+    ch_steps = [s for s in plan["steps"] if s["node"] == "click_channel"]
+    assert len(ch_steps) == 1
+    assert ch_steps[0]["query"] == "Example Creator"
+

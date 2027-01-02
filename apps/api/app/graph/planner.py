@@ -50,6 +50,12 @@ def _clean_query(raw: str) -> str:
         q,
         flags=re.IGNORECASE,
     ).strip(" ,;")
+    q = re.sub(
+        r"\s+(?:(?:youtube|yt|official)\s+)?channel$",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    ).strip(" ,;")
     return re.sub(r"\s{2,}", " ", q).strip()
 
 
