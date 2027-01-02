@@ -644,6 +644,63 @@ def _find_window_by_keyword(keyword: str) -> Optional[int]:
     return exe_hit or title_hit
 
 
+def _is_windows_locked() -> bool:
+    """Return True if the Windows workstation desktop is currently locked (Win+L / no input desktop)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        DESKTOP_SWITCHDESKTOP = 0x0100
+        hdesk = user32.OpenInputDesktop(0, False, DESKTOP_SWITCHDESKTOP)
+        if not hdesk:
+            return True
+        user32.CloseDesktop(hdesk)
+        return False
+    except Exception:
+        return False
+
+
+def _find_antigravity_window_for_project(project_dir: str = "", project_name: str = "") -> Optional[int]:
+    """Find an open Antigravity window matching the target project folder name (or any Antigravity window if none requested)."""
+    if sys.platform != "win32":
+        return None
+    import win32gui  # type: ignore
+    from pathlib import Path
+
+    hints: List[str] = []
+    if project_dir:
+        base = Path(project_dir).name.lower().strip()
+        if base:
+            hints.append(base)
+    if project_name:
+        pn = project_name.lower().strip()
+        if pn and pn not in hints:
+            hints.append(pn)
+
+    exact_hit: Optional[int] = None
+    any_agy_hit: Optional[int] = None
+
+    def _enum(hwnd: int, _extra) -> bool:
+        nonlocal exact_hit, any_agy_hit
+        if not win32gui.IsWindowVisible(hwnd) or _is_window_cloaked(hwnd):
+            return True
+        title = (win32gui.GetWindowText(hwnd) or "").lower()
+        if any(tok in title for tok in _SELF_OVERLAY_TITLES):
+            return True
+        if "antigravity" in title:
+            if any_agy_hit is None:
+                any_agy_hit = hwnd
+            if hints and any(h in title for h in hints):
+                exact_hit = hwnd
+                return False
+        return True
+
+    win32gui.EnumWindows(_enum, None)
+    return exact_hit if hints else any_agy_hit
+
+
 def execute_in_app_command(
     action: Dict[str, Any],
     active_hwnd: Optional[int] = None,
@@ -651,11 +708,26 @@ def execute_in_app_command(
     dry_run: bool = False,
     llm=None,
     browser_engine=None,
+    *,
+    source: str = "desktop_ui",
+    registry=None,
+    allow_remote_edits: bool = False,
+    agy_mode: str = "ui_first",
+    timeout_sec: int = 180,
 ) -> Dict[str, Any]:
     """Execute a parsed native in-app command safely using agy, UIA, SendInput, CDP, or local generators."""
     kind = action.get("kind")
+    is_remote = (source or "").strip().lower() in {"mobile", "mobile_queue", "relay"}
     if dry_run:
         return {"ok": True, "dry_run": True, "action": action, "message": f"Would run in-app action: {kind}"}
+
+    if is_remote and kind != "agy_task":
+        return {
+            "ok": False,
+            "blocked": True,
+            "provider": "policy_gate",
+            "message": f"In-app GUI action '{kind}' requires local desktop confirmation (remote blocked).",
+        }
 
     if kind in {"play_youtube_on_page", "play_media_on_page"}:
         v_query = str(action.get("query") or "").strip()
@@ -809,51 +881,117 @@ def execute_in_app_command(
     # 1. Antigravity task: ALWAYS prefer typing + submitting inside an open Antigravity UI window;
     #    fall back to headless agy.exe CLI only if no Antigravity window is open or UI input fails.
     if kind == "agy_task":
+        from pathlib import Path
+        from app.core.hooks import redact_secrets
+
         prompt = str(action["prompt"])
         subkind = str(action.get("subkind") or "")
-        if sys.platform == "win32" and subkind not in {"open_project", "switch_model", "new_conversation"}:
-            agy_hwnd = (
-                int(active_hwnd)
-                if (active_hwnd and "antigravity" in (active_title or "").lower())
-                else _find_window_by_keyword("antigravity")
-            )
-            if agy_hwnd:
+        proj_name = str(action.get("project") or "").strip()
+        proj_dir = ""
+        if proj_name:
+            if registry is not None:
+                spec = registry.get(proj_name)
+                if not spec:
+                    return {
+                        "ok": False,
+                        "blocked": is_remote,
+                        "provider": "policy_gate",
+                        "message": f"Unknown or disabled project '{proj_name}' in projects_registry.json.",
+                    }
+                lp = str(spec.get("local_path") or "").strip()
+                if lp:
+                    if not Path(lp).exists():
+                        return {"ok": False, "provider": "agy_cli", "message": f"Project path missing for '{proj_name}'."}
+                    proj_dir = lp
+            elif is_remote:
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "provider": "policy_gate",
+                    "message": "Remote project dispatch requires an allowlisted ProjectsRegistry.",
+                }
+
+        agy_bin = shutil.which("agy")
+        use_ui = (
+            sys.platform == "win32"
+            and (not is_remote or (agy_mode or "ui_first").strip().lower() == "ui_first")
+            and subkind not in {"switch_model", "new_conversation"}
+        )
+        ui_fallback_note = ""
+        if use_ui:
+            if is_remote and _is_windows_locked():
+                ui_fallback_note = " (PC locked -> headless fallback)"
+            else:
                 try:
                     import time
                     from app.desktop.win_input import send_hotkey, send_unicode_text
 
-                    _focus_hwnd(int(agy_hwnd))
-                    time.sleep(0.22)
-                    count = send_unicode_text(prompt, expected_hwnd=int(agy_hwnd))
-                    time.sleep(0.08)
-                    send_hotkey(["enter"], expected_hwnd=int(agy_hwnd))
-                    return {
-                        "ok": True,
-                        "provider": "antigravity_ui",
-                        "message": f"Typed and submitted prompt ({count} chars) into Antigravity.",
-                    }
-                except Exception:
-                    # Fall through cleanly to headless agy.exe CLI
-                    pass
-        agy_bin = shutil.which("agy")
+                    agy_hwnd: Optional[int] = None
+                    if not proj_name and active_hwnd and "antigravity" in (active_title or "").lower():
+                        agy_hwnd = int(active_hwnd)
+                    if not agy_hwnd:
+                        agy_hwnd = _find_antigravity_window_for_project(proj_dir, proj_name)
+                    if not agy_hwnd and agy_bin:
+                        launch_args = [agy_bin, proj_dir] if proj_dir else [agy_bin]
+                        subprocess.Popen(launch_args, close_fds=True)
+                        for _ in range(24):
+                            time.sleep(0.5)
+                            agy_hwnd = _find_antigravity_window_for_project(proj_dir, proj_name)
+                            if agy_hwnd:
+                                break
+                    if agy_hwnd:
+                        _focus_hwnd(int(agy_hwnd))
+                        time.sleep(0.3)
+                        if subkind == "open_project":
+                            return {
+                                "ok": True,
+                                "provider": "antigravity_ui",
+                                "project": proj_name,
+                                "message": f"Opened project '{proj_name or Path(proj_dir).name}' in Antigravity.",
+                            }
+                        count = send_unicode_text(prompt, expected_hwnd=int(agy_hwnd))
+                        time.sleep(0.1)
+                        send_hotkey(["enter"], expected_hwnd=int(agy_hwnd))
+                        label = f"project '{proj_name}'" if proj_name else "Antigravity"
+                        return {
+                            "ok": True,
+                            "provider": "antigravity_ui",
+                            "project": proj_name,
+                            "message": f"Opened {label}, typed prompt ({count} chars), and pressed Enter.",
+                        }
+                    ui_fallback_note = " (Antigravity window not found -> headless fallback)"
+                except Exception as ui_exc:
+                    ui_fallback_note = f" (UI unavailable -> headless fallback: {str(ui_exc)[:60]})"
+
         if not agy_bin:
-            return {"ok": False, "message": "agy.exe CLI not found on PATH."}
+            return {"ok": False, "provider": "agy_cli", "message": "agy.exe CLI not found on PATH."}
+        mode = "accept-edits" if (allow_remote_edits or not is_remote) else "plan"
+        cmd_args = [agy_bin, "-p", prompt, "--mode", mode, "--output-format", "text"]
+        if proj_dir:
+            cmd_args += ["--add-dir", proj_dir]
         try:
             proc = subprocess.run(
-                [agy_bin, "-p", prompt, "--output-format", "text"],
+                cmd_args,
                 capture_output=True,
                 text=True,
-                timeout=60,
+                timeout=max(15, min(300, int(timeout_sec if is_remote else 60))),
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
-            out = (proc.stdout or proc.stderr or "").strip()[:1200]
+            raw_out = (proc.stdout or proc.stderr or "").strip()
+            safe_out, _ = redact_secrets(raw_out[:2800])
+            msg = (safe_out or f"Dispatched to Antigravity ({mode}, exit {proc.returncode}).") + ui_fallback_note
             return {
                 "ok": proc.returncode == 0,
                 "provider": "agy_cli",
-                "message": out or f"Dispatched to Antigravity (exit {proc.returncode}).",
+                "mode": mode,
+                "project": proj_name,
+                "message": msg,
             }
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "provider": "agy_cli", "message": f"Antigravity timed out after {int(timeout_sec)}s."}
         except Exception as exc:
-            return {"ok": False, "message": f"Antigravity dispatch failed: {exc}"}
+            err_safe, _ = redact_secrets(str(exc)[:240])
+            return {"ok": False, "provider": "agy_cli", "message": f"Antigravity dispatch failed: {err_safe}"}
 
     if sys.platform != "win32":
         return {"ok": False, "message": "Native UI Automation is only available on Windows."}

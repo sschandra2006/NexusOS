@@ -207,6 +207,7 @@ class RemoteCommand(SQLModel, table=True):
     execution_policy: str = "auto_safe"  # auto_safe | confirm_on_desktop
     status: str = "queued"  # queued | running | completed | blocked | failed | cancelled | expired | needs_desktop
     result_summary: str = ""
+    attachment_meta_json: str = ""
     expires_at: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
     finished_at: Optional[str] = None
@@ -252,6 +253,7 @@ def _migrate_sqlite_columns(engine) -> None:
             ("cloud_id", "TEXT"),
             ("device_id", "TEXT DEFAULT ''"),
             ("execution_policy", "TEXT DEFAULT 'auto_safe'"),
+            ("attachment_meta_json", "TEXT DEFAULT ''"),
             ("expires_at", "TEXT"),
         ],
     }

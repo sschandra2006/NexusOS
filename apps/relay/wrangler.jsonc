@@ -16,7 +16,11 @@
       "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
     }
   ],
+  // Optional R2 bucket for 1-hour laptop -> phone PDF handoff (create bucket, then uncomment):
+  // "r2_buckets": [
+  //   { "binding": "FILES", "bucket_name": "nexus-relay-files" }
+  // ],
   "triggers": {
-    "crons": ["0 3 * * *"]
+    "crons": ["0 * * * *"]
   }
 }

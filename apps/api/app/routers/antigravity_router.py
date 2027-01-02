@@ -4,7 +4,7 @@ import json
 import shutil
 import subprocess
 from typing import Any, Dict, List
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel import Session, select
 
 from app.deps import AppContainer, get_container, get_session
@@ -68,11 +68,25 @@ def list_remote_commands(session: Session = Depends(get_session)) -> List[Remote
 @router.post("/antigravity/dispatch")
 def dispatch_project_task(
     payload: AntigravityDispatchRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
     session: Session = Depends(get_session),
 ) -> Dict[str, Any]:
+    client_host = (request.client.host if request.client else "").strip().lower()
+    is_remote = client_host not in {"127.0.0.1", "::1", "localhost"}
+    resolved_dir = payload.target_project
+    mode = payload.mode
+    if is_remote:
+        if payload.target_project:
+            spec = container.projects_registry.get(payload.target_project)
+            if not spec or not spec.get("local_path"):
+                raise HTTPException(status_code=403, detail="Remote dispatch requires an enabled project ID from projects_registry.json.")
+            resolved_dir = str(spec["local_path"])
+        if not container.settings.nexus_remote_agy_allow_edits:
+            mode = "plan"
+
     cmd_row = RemoteCommand(
-        source="nexus_ui",
+        source="nexus_mobile" if is_remote else "nexus_ui",
         command_text=payload.command_text,
         target_project=payload.target_project,
         status="queued",
@@ -82,10 +96,10 @@ def dispatch_project_task(
     session.refresh(cmd_row)
 
     if payload.execute:
-        args = ["-p", payload.command_text, "--mode", payload.mode, "--output-format", "text"]
-        if payload.target_project:
-            args += ["--add-dir", payload.target_project]
-        res = _run_agy(args, timeout=60)
+        args = ["-p", payload.command_text, "--mode", mode, "--output-format", "text"]
+        if resolved_dir:
+            args += ["--add-dir", resolved_dir]
+        res = _run_agy(args, timeout=int(container.settings.nexus_remote_agy_timeout_sec if is_remote else 60))
         cmd_row.status = "completed" if res.get("returncode") == 0 else "failed"
         cmd_row.result_summary = (res.get("stdout") or res.get("stderr") or "")[:2000]
         cmd_row.finished_at = utc_now_iso()

@@ -240,18 +240,33 @@
       </div>
 
       <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
-        <div class="small" style="font-weight:600;color:var(--text);">Laptop Connection (Separate Tab)</div>
+        <div class="small" style="font-weight:600;color:var(--text);">Laptop Connection (Direct HTTPS + Anywhere Relay)</div>
         <div>
-          <label>Desktop Server URL (LAN / Tailscale HTTPS / blank = same origin)</label>
+          <label>Desktop Server URL (Tailscale HTTPS / blank = same origin)</label>
           <input id="serverUrlInput" placeholder="https://your-laptop.ts.net" />
         </div>
         <div>
-          <label>NEXUS_REMOTE_TOKEN</label>
+          <label>NEXUS_REMOTE_TOKEN (Direct)</label>
           <input id="tokenInput" type="password" placeholder="Paste token or use 6-digit code below" />
         </div>
         <div style="display:flex;gap:6px;">
           <input id="pairCodeInput" inputmode="numeric" maxlength="6" placeholder="6-digit pair code" style="flex:1;" />
           <button id="pairCodeBtn">Pair</button>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:2px;display:flex;flex-direction:column;gap:6px;">
+          <div class="small" style="font-weight:600;color:var(--text);">Anywhere Fallback (Cloudflare Relay)</div>
+          <div>
+            <label>Relay Worker URL (works even when PC is off)</label>
+            <input id="relayUrlInput" placeholder="https://nexus-relay.<you>.workers.dev" />
+          </div>
+          <div>
+            <label>Relay MOBILE_TOKEN</label>
+            <input id="relayTokenInput" type="password" placeholder="Separate least-privilege MOBILE_TOKEN" />
+          </div>
+          <div>
+            <label>E2EE Key (AES-256-GCM, optional, base64url)</label>
+            <input id="e2eeKeyInput" type="password" placeholder="Auto-filled on 6-digit Pair if rotated" />
+          </div>
         </div>
         <button id="saveSettingsBtn" style="background:#fff;color:#000;border:none;padding:9px;font-weight:600;">Save Connection</button>
         <div id="settingsMsg" class="small"></div>
@@ -267,6 +282,9 @@
     const P = window.Capacitor?.Plugins || {};
     const TOKEN_KEY = 'nexus_mobile_token';
     const BASE_KEY = 'nexus_mobile_base_url';
+    const RELAY_URL_KEY = 'nexus_mobile_relay_url';
+    const RELAY_TOKEN_KEY = 'nexus_mobile_relay_token';
+    const E2EE_KEY = 'nexus_mobile_e2ee_key';
     const WEB_MODE_KEY = 'nexus_mobile_web_mode';
     const LOCAL_CONVS_KEY = 'nexus_local_conversations_v2';
     const LOCAL_MSGS_KEY = 'nexus_local_messages_v2';
@@ -391,6 +409,9 @@
       batteryBtn: document.getElementById('batteryBtn'),
       serverUrlInput: document.getElementById('serverUrlInput'),
       tokenInput: document.getElementById('tokenInput'),
+      relayUrlInput: document.getElementById('relayUrlInput'),
+      relayTokenInput: document.getElementById('relayTokenInput'),
+      e2eeKeyInput: document.getElementById('e2eeKeyInput'),
       pairCodeInput: document.getElementById('pairCodeInput'),
       pairCodeBtn: document.getElementById('pairCodeBtn'),
       saveSettingsBtn: document.getElementById('saveSettingsBtn'),
@@ -399,13 +420,62 @@
 
     const getBase = () => (localStorage.getItem(BASE_KEY) || '').trim().replace(/\/+$/, '');
     const getTok = () => (localStorage.getItem(TOKEN_KEY) || '').trim();
+    const getRelayUrl = () => (localStorage.getItem(RELAY_URL_KEY) || '').trim().replace(/\/+$/, '');
+    const getRelayTok = () => (localStorage.getItem(RELAY_TOKEN_KEY) || '').trim();
+    const getE2eeKey = () => (localStorage.getItem(E2EE_KEY) || '').trim();
+
+    function _b64uToBytes(s) {
+      const norm = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+      const pad = norm + '='.repeat((4 - (norm.length % 4)) % 4);
+      const bin = atob(pad);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    function _bytesToB64u(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_');
+    }
+    async function _importAesKey(keyB64u) {
+      return crypto.subtle.importKey('raw', _b64uToBytes(keyB64u), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    }
+    async function encryptTextGcm(plain, keyB64u) {
+      const key = await _importAesKey(keyB64u);
+      const nonce = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, new TextEncoder().encode(plain));
+      return { ct: _bytesToB64u(new Uint8Array(ct)), nonce: _bytesToB64u(nonce) };
+    }
+    async function decryptTextGcm(ctB64u, nonceB64u, keyB64u) {
+      const key = await _importAesKey(keyB64u);
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: _b64uToBytes(nonceB64u) }, key, _b64uToBytes(ctB64u));
+      return new TextDecoder().decode(pt);
+    }
+    async function decryptBytesGcm(buf, nonceB64u, keyB64u) {
+      const key = await _importAesKey(keyB64u);
+      return crypto.subtle.decrypt({ name: 'AES-GCM', iv: _b64uToBytes(nonceB64u) }, key, buf);
+    }
+
     async function apiFetch(path, opts = {}) {
       const url = /^https?:\/\//i.test(path) ? path : getBase() + path;
       const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
       if (getTok()) headers.Authorization = 'Bearer ' + getTok();
-      const res = await fetch(url, { ...opts, headers });
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 10000);
+      try {
+        const res = await fetch(url, { ...opts, headers, signal: ctrl.signal });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+        return data;
+      } finally { clearTimeout(timer); }
+    }
+    async function relayFetch(path, opts = {}) {
+      const base = getRelayUrl();
+      if (!base || !getRelayTok()) throw new Error('Relay not configured');
+      const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getRelayTok(), ...(opts.headers || {}) };
+      const res = await fetch(base + path, { ...opts, headers });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+      if (!res.ok) throw new Error(data.error || 'Relay HTTP ' + res.status);
       return data;
     }
 
@@ -605,6 +675,7 @@
         }
         const srcs = Array.isArray(m.sources) ? m.sources : [];
         const handoff = srcs.find((s) => s.handoffLaptop);
+        const att = srcs.find((s) => s.attachment);
         const cards = srcs.filter((s) => s.citation || s.url);
         const pillsHtml = cards.map((c, ci) =>
           `<button type="button" class="cite-pill" data-toggle-src="${idx}_${ci}">${escapeHtml(c.citation || c.domain || 'source')} ▾</button>`
@@ -615,10 +686,19 @@
             ${c.url ? `<div style="font-size:11px;margin:2px 0;word-break:break-all;color:#93c5fd;">${escapeHtml(c.url)}</div>` : ''}
             <div style="margin-top:4px;">${escapeHtml(c.content || c.snippet || '')}</div>
           </div>`).join('');
+        const attHtml = att ? `
+          <div class="source-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div>
+              <div style="color:var(--text);font-weight:600;">${escapeHtml(att.attachment.filename || 'file.pdf')}</div>
+              <div style="font-size:11px;color:var(--dim);">${Math.max(1, Math.round((att.attachment.size_bytes || 0) / 1024))} KB${att.attachment.enc ? ' · E2EE' : ''}</div>
+            </div>
+            <button type="button" data-dl-att="${idx}" style="background:#fff;color:#000;border:none;padding:7px 12px;font-weight:600;">Download</button>
+          </div>` : '';
 
         return `
           <div class="msg assistant">
             <div class="body">${renderRichText(m.content)}</div>
+            ${attHtml}
             ${pillsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">${pillsHtml}</div>${cardsHtml}` : ''}
             ${handoff ? `<button type="button" class="handoff-pill" data-handoff="${escapeHtml(handoff.handoffLaptop)}">→ Send to Laptop Tab: "${escapeHtml(handoff.handoffLaptop.slice(0, 42))}"</button>` : ''}
             <div class="msg-actions">
@@ -668,6 +748,46 @@
           const cmd = b.dataset.handoff;
           await switchScope('laptop');
           handleSend(cmd);
+        });
+      });
+      els.stream.querySelectorAll('[data-dl-att]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          const msg = state.messages[Number(b.dataset.dlAtt)];
+          const att = msg?.sources?.find((s) => s.attachment)?.attachment;
+          if (!att) return;
+          b.disabled = true; b.textContent = '...';
+          try {
+            const isRelay = att.source === 'relay';
+            const url = (isRelay ? getRelayUrl() : getBase()) + att.download_path;
+            const tok = isRelay ? getRelayTok() : getTok();
+            const res = await fetch(url, { headers: tok ? { Authorization: 'Bearer ' + tok } : {} });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            let buf = await res.arrayBuffer();
+            const isEnc = att.enc || res.headers.get('X-File-Enc') === '1';
+            const nonce = att.nonce || res.headers.get('X-File-Nonce') || '';
+            if (isEnc) {
+              const key = getE2eeKey();
+              if (!key || !nonce) throw new Error('Missing E2EE key/nonce');
+              buf = await decryptBytesGcm(buf, nonce, key);
+            }
+            const name = att.filename || 'download.pdf';
+            const mime = name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream';
+            const blob = new Blob([buf], { type: mime });
+            const file = new File([blob], name, { type: mime });
+            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+              await navigator.share({ files: [file], title: name });
+            } else {
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = name;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            }
+            b.textContent = 'Saved';
+          } catch (e) {
+            b.textContent = 'Download';
+            alert('Download failed: ' + e.message);
+          } finally { b.disabled = false; }
         });
       });
       els.main.scrollTop = els.main.scrollHeight;
@@ -811,18 +931,77 @@
       }
     }
 
-    async function handleLaptopSend(rawText) {
-      try {
-        const res = await apiFetch('/api/mobile/command', {
-          method: 'POST', body: JSON.stringify({ command: rawText }),
-        });
-        const t = res.decision_trace;
-        const meta = t ? `\n\n\`${t.system1_route || 'action'} · ${t.risk_tier || 'safe'} · ${t.latency_ms || 0} ms\`` : '';
-        await saveMsg('assistant', (res.reply || 'Done.') + meta, []);
-        pollLaptop();
-      } catch (e) {
-        await saveMsg('assistant', `Laptop unreachable (${e.message}). Check Server URL & token in Settings.`, []);
+    async function waitRelayResult(cmdId) {
+      for (let i = 0; i < 45; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        try {
+          const d = await relayFetch('/api/relay/commands');
+          const row = (d.commands || []).find((c) => c.id === cmdId);
+          if (!row) continue;
+          if (['completed', 'blocked', 'failed', 'expired', 'needs_desktop'].includes(row.status)) {
+            let reply = row.result_summary || row.status;
+            if (row.result_enc && row.result_nonce && getE2eeKey()) {
+              try { reply = await decryptTextGcm(reply, row.result_nonce, getE2eeKey()); } catch { reply = '[Could not decrypt reply — check E2EE key]'; }
+            }
+            const srcs = row.attachment_file_id ? [{
+              attachment: {
+                file_id: row.attachment_file_id,
+                filename: row.attachment_filename || 'file.pdf',
+                size_bytes: row.attachment_size_bytes || 0,
+                enc: Boolean(row.attachment_enc),
+                nonce: row.attachment_nonce || '',
+                download_path: '/api/relay/files/' + encodeURIComponent(row.attachment_file_id),
+                source: 'relay',
+              },
+            }] : [];
+            await saveMsg('assistant', `${reply}\n\n\`relay · ${row.status}\``, srcs);
+            return;
+          }
+        } catch {}
       }
+      await saveMsg('assistant', 'Command is still queued on Relay — check back when your laptop wakes up.', []);
+    }
+
+    async function handleLaptopSend(rawText) {
+      let directErr = null;
+      if (getBase() || (!P.LlamaEngine && location.protocol.startsWith('http'))) {
+        try {
+          const res = await apiFetch('/api/mobile/command', {
+            method: 'POST',
+            body: JSON.stringify({ command: rawText }),
+            timeoutMs: 45000,
+          });
+          const t = res.decision_trace;
+          const meta = t ? `\n\n\`${t.system1_route || 'action'} · ${t.risk_tier || 'safe'} · ${t.latency_ms || 0} ms\`` : '';
+          const srcs = res.attachment ? [{ attachment: res.attachment }] : [];
+          await saveMsg('assistant', (res.reply || 'Done.') + meta, srcs);
+          pollLaptop();
+          return;
+        } catch (e) { directErr = e; }
+      }
+      if (getRelayUrl() && getRelayTok()) {
+        try {
+          const id = (crypto.randomUUID ? crypto.randomUUID() : 'r_' + Date.now());
+          let cmdText = rawText;
+          let payloadEnc = 0;
+          let nonce = null;
+          if (getE2eeKey()) {
+            const enc = await encryptTextGcm(rawText, getE2eeKey());
+            cmdText = enc.ct; nonce = enc.nonce; payloadEnc = 1;
+          }
+          await relayFetch('/api/relay/commands', {
+            method: 'POST',
+            body: JSON.stringify({ id, command_text: cmdText, payload_enc: payloadEnc, nonce, ttl_hours: 12 }),
+          });
+          await saveMsg('assistant', `Queued via Cloudflare Relay${payloadEnc ? ' (E2EE)' : ''} — waiting for laptop...`, []);
+          waitRelayResult(id);
+          return;
+        } catch (re) {
+          await saveMsg('assistant', `Relay queue failed (${re.message}). Check Relay settings.`, []);
+          return;
+        }
+      }
+      await saveMsg('assistant', `Laptop unreachable (${directErr ? directErr.message : 'not configured'}). Configure Tailscale HTTPS or Cloudflare Relay in Settings.`, []);
     }
 
     async function handleSend(overrideText) {
@@ -869,17 +1048,28 @@
 
     async function pollLaptop() {
       try {
-        const s = await apiFetch('/api/mobile/status');
+        const s = await apiFetch('/api/mobile/status', { timeoutMs: 4000 });
         state.laptopOnline = true;
         els.statusDot.className = 'dot lan';
         els.laptopBadge.textContent = s.active_model || 'online';
         state.pendingApprovals = s.pending_approvals || [];
         if (state.scope === 'laptop') renderApprovals();
+        return;
       } catch {
         state.laptopOnline = false;
-        els.statusDot.className = 'dot';
-        els.laptopBadge.textContent = 'offline';
       }
+      if (getRelayUrl() && getRelayTok()) {
+        try {
+          const d = await relayFetch('/api/relay/commands');
+          const hb = d.desktop;
+          const recent = hb && hb.last_seen_at && (Date.now() - Date.parse(hb.last_seen_at)) < 90000;
+          els.statusDot.className = 'dot relay';
+          els.laptopBadge.textContent = recent ? 'relay · online' : 'relay · queued';
+          return;
+        } catch {}
+      }
+      els.statusDot.className = 'dot';
+      els.laptopBadge.textContent = 'offline';
     }
 
     async function refreshModelBadge() {
@@ -979,6 +1169,9 @@
       closeDrawer();
       els.serverUrlInput.value = getBase();
       els.tokenInput.value = getTok();
+      els.relayUrlInput.value = getRelayUrl();
+      els.relayTokenInput.value = getRelayTok();
+      els.e2eeKeyInput.value = getE2eeKey();
       els.settingsMsg.textContent = '';
       els.settingsBg.classList.add('open');
       refreshModelBadge();
@@ -987,9 +1180,15 @@
     els.saveSettingsBtn.addEventListener('click', () => {
       const u = els.serverUrlInput.value.trim().replace(/\/+$/, '');
       const t = els.tokenInput.value.trim();
+      const ru = els.relayUrlInput.value.trim().replace(/\/+$/, '');
+      const rt = els.relayTokenInput.value.trim();
+      const ek = els.e2eeKeyInput.value.trim();
       if (u) localStorage.setItem(BASE_KEY, u); else localStorage.removeItem(BASE_KEY);
       if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY);
-      els.settingsMsg.textContent = 'Saved! Checking laptop connection...';
+      if (ru) localStorage.setItem(RELAY_URL_KEY, ru); else localStorage.removeItem(RELAY_URL_KEY);
+      if (rt) localStorage.setItem(RELAY_TOKEN_KEY, rt); else localStorage.removeItem(RELAY_TOKEN_KEY);
+      if (ek) localStorage.setItem(E2EE_KEY, ek); else localStorage.removeItem(E2EE_KEY);
+      els.settingsMsg.textContent = 'Saved! Checking laptop / relay connection...';
       pollLaptop();
     });
 
@@ -1000,10 +1199,14 @@
         const d = await apiFetch('/api/mobile/pair/exchange', { method: 'POST', body: JSON.stringify({ code }) });
         if (d.remote_token) localStorage.setItem(TOKEN_KEY, d.remote_token);
         if (d.lan_url && !getBase()) localStorage.setItem(BASE_KEY, d.lan_url);
+        if (d.relay_url) localStorage.setItem(RELAY_URL_KEY, d.relay_url);
+        if (d.e2ee_key) localStorage.setItem(E2EE_KEY, d.e2ee_key);
         els.tokenInput.value = d.remote_token || '';
         els.serverUrlInput.value = getBase();
+        els.relayUrlInput.value = getRelayUrl();
+        els.e2eeKeyInput.value = getE2eeKey();
         els.pairCodeInput.value = '';
-        els.settingsMsg.textContent = `Paired cleanly (${d.device_fingerprint})!`;
+        els.settingsMsg.textContent = `Paired cleanly (${d.device_fingerprint})${d.e2ee_key ? ' · E2EE saved' : ''}!`;
         pollLaptop();
       } catch (e) { els.settingsMsg.textContent = 'Pair failed: ' + e.message; }
     });

@@ -42,6 +42,10 @@ def delegate_task(
     *,
     dry_run: bool = False,
     browser_engine=None,
+    channel: str = "local",
+    allow_remote_edits: bool = False,
+    agy_mode: str = "ui_first",
+    timeout_sec: int = 180,
 ) -> Dict[str, Any]:
     """Route a task cleanly to an audited registered target (zero secret leaks)."""
     spec = registry.get(target)
@@ -54,7 +58,7 @@ def delegate_task(
         }
 
     # Hard L2 safety gate even when delegate_task() is called directly outside dispatcher
-    chk = pre_tool_hook("delegate", {"target": target, "task": task}, channel="local")
+    chk = pre_tool_hook("delegate", {"target": target, "task": task}, channel=channel)
     if not chk.allowed:
         return {
             "ok": False,
@@ -99,7 +103,14 @@ def delegate_task(
             return {"ok": True, "dry_run": True, "target": tid, "task": clean_task, "had_secret_redacted": had_secret, "message": f"[dry-run] Would delegate to {name}: {clean_task[:80]}"}
         from app.desktop.app_agent import execute_in_app_command
 
-        return execute_in_app_command({"kind": "agy_task", "prompt": clean_task})
+        return execute_in_app_command(
+            {"kind": "agy_task", "prompt": clean_task},
+            source="relay" if channel == "remote" else "desktop_ui",
+            registry=registry,
+            allow_remote_edits=allow_remote_edits,
+            agy_mode=agy_mode,
+            timeout_sec=timeout_sec,
+        )
 
     local_path_raw = str(spec.get("local_path") or "").strip()
     local_path = Path(local_path_raw) if local_path_raw else None
@@ -117,6 +128,16 @@ def delegate_task(
             }
         if not exists:
             return {"ok": False, "target": tid, "error": f"Local project not found at '{local_path}'."}
+        if channel == "remote":
+            from app.desktop.app_agent import execute_in_app_command
+
+            return execute_in_app_command(
+                {"kind": "agy_task", "prompt": clean_task, "project": tid},
+                source="relay",
+                registry=registry,
+                allow_remote_edits=allow_remote_edits,
+                timeout_sec=timeout_sec,
+            )
         copied = _copy_to_clipboard(clean_task)
         if sys.platform == "win32":
             code_exe = shutil.which("code")

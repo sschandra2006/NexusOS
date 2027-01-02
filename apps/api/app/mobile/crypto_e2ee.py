@@ -52,3 +52,21 @@ def decrypt_command(ciphertext_b64: str, nonce_b64: str, key_b64: str) -> str:
     if len(nonce) != NONCE_BYTES:
         raise ValueError(f"Invalid GCM nonce length: {len(nonce)}.")
     return aes.decrypt(nonce, ct, None).decode("utf-8")
+
+
+def encrypt_bytes(data: bytes, key_b64: str) -> Tuple[bytes, str]:
+    """Return `(ciphertext_bytes, nonce_b64)` encrypted with AES-256-GCM."""
+    aes = AESGCM(_decode_key(key_b64))
+    nonce = os.urandom(NONCE_BYTES)
+    ct = aes.encrypt(nonce, data, None)
+    return ct, base64.urlsafe_b64encode(nonce).decode("ascii")
+
+
+def decrypt_bytes(ciphertext: bytes, nonce_b64: str, key_b64: str) -> bytes:
+    """Decrypt `(ciphertext_bytes, nonce_b64)` using AES-256-GCM (raises on tamper)."""
+    aes = AESGCM(_decode_key(key_b64))
+    npad = "=" * (-len(nonce_b64) % 4)
+    nonce = base64.urlsafe_b64decode((nonce_b64 + npad).encode("ascii"))
+    if len(nonce) != NONCE_BYTES:
+        raise ValueError(f"Invalid GCM nonce length: {len(nonce)}.")
+    return aes.decrypt(nonce, ciphertext, None)

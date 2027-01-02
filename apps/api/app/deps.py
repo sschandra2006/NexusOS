@@ -38,6 +38,7 @@ from app.mobile.discovery import (
     PairingCodeManager,
     compute_device_fingerprint,
 )
+from app.mobile.file_finder import EphemeralFileTransferStore
 from app.mobile.relay_sync import CloudRelaySync
 from app.models.db import create_db_engine
 from app.rag.cyber_corpus import CyberCorpusStore
@@ -175,6 +176,7 @@ class AppContainer:
         self.workflows = WorkflowRuntime(self.vault.root, step_executor=_wf_step_exec)
         self.agent_loop = AgentLoop(self.llm, self.browser_engine, self.desktop_engine)
         self.orchestrator = CommandOrchestrator(self)
+        self.file_transfers = EphemeralFileTransferStore()
         self.relay = CloudRelaySync(self)
         self.pairing_codes = PairingCodeManager()
         self.device_fingerprint = compute_device_fingerprint(str(self.vault.root), self.settings.nexus_api_port)

@@ -430,6 +430,10 @@ def dispatch_command_json(container, command: str, *, dry_run: bool = False, cha
             str(plan.task or clean_cmd),
             dry_run=dry_run,
             browser_engine=container.browser_engine,
+            channel=channel,
+            allow_remote_edits=bool(getattr(container.settings, "nexus_remote_agy_allow_edits", False)),
+            agy_mode=str(getattr(container.settings, "nexus_remote_agy_mode", "ui_first") or "ui_first"),
+            timeout_sec=int(getattr(container.settings, "nexus_remote_agy_timeout_sec", 180)),
         )
         out["mode"] = "delegate"
     elif plan.mode == "watch":

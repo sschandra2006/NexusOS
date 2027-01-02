@@ -27,13 +27,15 @@ To allow laptop → phone file transfers (`<= 25 MB`, auto-cleaned hourly by cro
 npx wrangler r2 bucket create nexus-relay-files
 ```
 
-Add this binding to `apps/relay/wrangler.jsonc` and re-deploy:
+Add / uncomment this binding in `apps/relay/wrangler.jsonc` and re-deploy (cron runs hourly `"0 * * * *"`):
 
 ```jsonc
 "r2_buckets": [
   { "binding": "FILES", "bucket_name": "nexus-relay-files" }
 ]
 ```
+
+If upgrading an existing v1 D1 database, run `npx wrangler d1 execute nexus-relay-db --remote --file=./schema_migrate_v2.sql`.
 
 ## Connect NEXUS Desktop & Phone
 1. **Desktop:** Open NEXUS **Dashboard** → **NEXUS Mobile & Store-and-Forward Cloud Relay** → paste your Worker URL (`https://nexus-relay.<you>.workers.dev`) and `DESKTOP_TOKEN` → click **Save Relay** (stored in Windows Credential Manager).

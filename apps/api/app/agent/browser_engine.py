@@ -663,3 +663,180 @@ class BrowserEngine:
             return {"ok": True, "status": "watching", "new_messages": new_items}
 
         return self._with_page(_run)
+
+    def send_whatsapp_document(
+        self,
+        file_path: Path,
+        *,
+        self_chat_query: str = "Message yourself",
+        caption: str = "",
+        timeout_ms: int = 20000,
+    ) -> Dict[str, Any]:
+        """Attach & send a pre-validated document to the user's configured WhatsApp Web self-chat ONLY.
+
+        Operates via Playwright DOM (`set_input_files`), so it works even if Windows is locked,
+        and pauses cleanly with `status='waiting_login'` when WhatsApp shows the QR login screen.
+        """
+        target = Path(file_path).resolve()
+        if not target.is_file():
+            return {"ok": False, "status": "missing_file", "error": f"File not found: {target.name}"}
+        chat_label = (self_chat_query or "Message yourself").strip()[:80]
+        if not chat_label:
+            return {"ok": False, "status": "blocked", "error": "NEXUS_WHATSAPP_SELF_CHAT must be configured."}
+        safe_label = chat_label.replace("\\", "").replace("'", "").replace('"', "")
+        if not safe_label:
+            return {"ok": False, "status": "blocked", "error": "NEXUS_WHATSAPP_SELF_CHAT contains no valid characters."}
+
+        def _run(ctx, page):
+            # Reuse an existing WhatsApp Web tab so we never hijack other open tabs
+            wa_page = None
+            for p_item in getattr(ctx, "pages", []):
+                try:
+                    if "web.whatsapp.com" in (p_item.url or "").lower():
+                        wa_page = p_item
+                        break
+                except Exception:
+                    continue
+            if wa_page is None:
+                wa_page = ctx.new_page()
+                wa_page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=timeout_ms)
+                wa_page.wait_for_timeout(1800)
+            page = wa_page
+            try:
+                page.bring_to_front()
+            except Exception:
+                pass
+
+            # Wait briefly for QR screen or chat list
+            try:
+                if page.locator("canvas[aria-label*='Scan' i], div[data-ref]").count() > 0:
+                    return {
+                        "ok": False,
+                        "status": "waiting_login",
+                        "error": "WhatsApp Web requires QR scan on laptop.",
+                    }
+            except Exception:
+                pass
+
+            # Find & open the configured self-chat strictly (never arbitrary remote recipients)
+            opened = False
+            try:
+                direct = page.locator(
+                    f"span[title*='{safe_label}' i], div[aria-label*='{safe_label}' i]"
+                ).first
+                if direct.count() > 0:
+                    direct.click(timeout=5000)
+                    opened = True
+            except Exception:
+                pass
+
+            if not opened:
+                try:
+                    search_box = page.locator(
+                        "div[contenteditable='true'][data-tab='3'], "
+                        "div[contenteditable='true'][aria-label*='Search' i], "
+                        "div[role='textbox'][title*='Search' i]"
+                    ).first
+                    if search_box.count() > 0:
+                        search_box.click(timeout=5000)
+                        search_box.fill(chat_label, timeout=5000)
+                        page.wait_for_timeout(700)
+                        hit = page.locator(
+                            f"span[title*='{safe_label}' i], div[aria-label*='{safe_label}' i]"
+                        ).first
+                        if hit.count() > 0:
+                            hit.click(timeout=5000)
+                            opened = True
+                except Exception:
+                    pass
+
+            if not opened:
+                return {
+                    "ok": False,
+                    "status": "chat_not_found",
+                    "error": f"Could not find WhatsApp self-chat matching '{chat_label}'.",
+                }
+
+            page.wait_for_timeout(400)
+
+            # Open attach menu so document file input mounts cleanly
+            try:
+                attach_btn = page.locator(
+                    "button[title*='Attach' i], button[aria-label*='Attach' i], "
+                    "div[role='button'][title*='Attach' i], span[data-icon='plus']"
+                ).first
+                if attach_btn.count() > 0:
+                    attach_btn.click(timeout=5000)
+                    page.wait_for_timeout(400)
+            except Exception:
+                pass
+
+            # Prefer document file input (accept='*'), else fall back to any non-image-only file input
+            file_input = None
+            for sel in (
+                "input[type='file'][accept='*']",
+                "input[type='file']:not([accept*='image'])",
+                "input[type='file']",
+            ):
+                try:
+                    loc = page.locator(sel).first
+                    if loc.count() > 0:
+                        file_input = loc
+                        break
+                except Exception:
+                    continue
+
+            if file_input is None:
+                return {
+                    "ok": False,
+                    "status": "input_not_found",
+                    "error": "Could not locate WhatsApp Web document upload input.",
+                }
+
+            file_input.set_input_files(str(target), timeout=10000)
+            page.wait_for_timeout(900)
+
+            # Optional short caption in preview screen
+            if caption:
+                try:
+                    cap_box = page.locator(
+                        "div[contenteditable='true'][aria-label*='caption' i], "
+                        "div[contenteditable='true'][data-tab='10']"
+                    ).first
+                    if cap_box.count() > 0:
+                        cap_box.fill(caption[:200], timeout=4000)
+                except Exception:
+                    pass
+
+            # Click Send in document preview dialog
+            sent = False
+            for sel in (
+                "div[role='button'][aria-label='Send']",
+                "button[aria-label='Send']",
+                "span[data-icon='send']",
+            ):
+                try:
+                    btn = page.locator(sel).first
+                    if btn.count() > 0:
+                        btn.click(timeout=6000)
+                        sent = True
+                        break
+                except Exception:
+                    continue
+
+            if not sent:
+                return {
+                    "ok": False,
+                    "status": "send_button_not_found",
+                    "error": "Attached file, but could not find WhatsApp Send button.",
+                }
+
+            page.wait_for_timeout(800)
+            return {
+                "ok": True,
+                "status": "sent_whatsapp",
+                "filename": target.name,
+                "chat": chat_label,
+            }
+
+        return self._with_page(_run)

@@ -20,6 +20,7 @@ export interface Env {
 }
 
 const MAX_COMMAND_CHARS = 2000;
+const MAX_RESULT_CHARS = 3000;
 const DEFAULT_TTL_HOURS = 12;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const BLOCKED_FILE_EXTS = new Set([
@@ -148,14 +149,31 @@ const MOBILE_HTML = `<!doctype html>
         if (!d.commands.length) { list.textContent = 'No commands yet.'; return; }
         list.innerHTML = d.commands.map(c =>
           '<div class="item">' +
-            '<div style="display:flex;justify-content:space-between;gap:8px;"><strong>'+esc(c.command_text)+'</strong><span class="badge">'+esc(c.status)+'</span></div>' +
-            (c.result_summary ? '<div class="small" style="margin-top:4px;color:#e4e4e7;">'+esc(c.result_summary)+'</div>' : '') +
+            '<div style="display:flex;justify-content:space-between;gap:8px;"><strong>'+esc(c.payload_enc ? '[Encrypted command]' : c.command_text)+'</strong><span class="badge">'+esc(c.status)+'</span></div>' +
+            (c.result_summary ? '<div class="small" style="margin-top:4px;color:#e4e4e7;">'+esc(c.result_enc ? '[Encrypted reply — open in NexusMobile APK]' : c.result_summary)+'</div>' : '') +
+            (c.attachment_file_id && !c.attachment_enc ? '<div class="small" style="margin-top:6px;"><button type="button" data-dl-id="'+esc(c.attachment_file_id)+'" data-dl-name="'+esc(c.attachment_filename||'file.pdf')+'" style="padding:5px 10px;font-size:11px;">Download '+esc(c.attachment_filename||'file')+'</button></div>' : '') +
             '<div class="small" style="margin-top:4px;">'+esc(String(c.created_at||'').slice(0,19).replace('T',' ')) +
             (c.status==='queued' ? ' · <a href="#" style="color:#fca5a5;" data-cancel-id="'+esc(c.id)+'">Cancel</a>' : '') + '</div>' +
           '</div>'
         ).join('');
         list.querySelectorAll('[data-cancel-id]').forEach(el => {
           el.addEventListener('click', (ev) => { ev.preventDefault(); cancelCmd(el.getAttribute('data-cancel-id') || ''); });
+        });
+        list.querySelectorAll('[data-dl-id]').forEach(el => {
+          el.addEventListener('click', async () => {
+            const id = el.getAttribute('data-dl-id') || '';
+            const name = el.getAttribute('data-dl-name') || 'file.pdf';
+            try {
+              const r = await fetch('/api/relay/files/' + encodeURIComponent(id), { headers: { 'Authorization': 'Bearer ' + tok() } });
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              const blob = await r.blob();
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = name;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            } catch (e) { alert('Download failed: ' + e.message); }
+          });
         });
       } catch (e) {
         document.getElementById('hbText').textContent = 'Relay error: ' + e.message;
@@ -247,7 +265,10 @@ export default {
     if (path === '/api/relay/commands' && method === 'GET') {
       if (!(await bearerEquals(auth, env.MOBILE_TOKEN))) return json({ error: 'Unauthorized' }, 401);
       const rows = await env.DB.prepare(
-        `SELECT id, device_id, command_text, payload_enc, nonce, status, result_summary, provider, decision_route, created_at, expires_at, finished_at
+        `SELECT id, device_id, command_text, payload_enc, nonce, status,
+                result_summary, result_enc, result_nonce,
+                attachment_file_id, attachment_filename, attachment_size_bytes, attachment_enc, attachment_nonce,
+                provider, decision_route, created_at, expires_at, finished_at
          FROM command_queue ORDER BY created_at DESC LIMIT 30`
       ).all();
       const hb = await env.DB.prepare(
@@ -333,6 +354,20 @@ export default {
       return json({ commands: claimed });
     }
 
+    const progMatch = path.match(/^\/api\/relay\/commands\/([^/]+)\/progress$/);
+    if (progMatch && method === 'POST') {
+      if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      let id: string;
+      try { id = decodeURIComponent(progMatch[1]); } catch { return json({ error: 'Invalid command id' }, 400); }
+      const nowIso = new Date().toISOString();
+      const upd = await env.DB.prepare(
+        `UPDATE command_queue SET claimed_at = ?1, updated_at = ?1 WHERE id = ?2 AND status = 'claimed'`
+      )
+        .bind(nowIso, id)
+        .run();
+      return json({ ok: (upd.meta?.changes ?? 0) > 0, id, claimed_at: nowIso });
+    }
+
     const resMatch = path.match(/^\/api\/relay\/commands\/([^/]+)\/result$/);
     if (resMatch && method === 'POST') {
       if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
@@ -343,15 +378,37 @@ export default {
       const allowed = new Set(['completed', 'blocked', 'failed', 'expired', 'needs_desktop']);
       const rawStatus = String(body.status || 'completed');
       const status = allowed.has(rawStatus) ? rawStatus : 'failed';
+      const resultEnc = body.result_enc ? 1 : 0;
+      const resultNonce = body.result_nonce ? String(body.result_nonce).slice(0, 128) : null;
+      const attId = body.attachment_file_id ? String(body.attachment_file_id).slice(0, 80) : null;
+      const attName = attId && body.attachment_filename ? safeFilename(String(body.attachment_filename)) : null;
+      const attSize = attId && Number.isFinite(Number(body.attachment_size_bytes)) ? Math.max(0, Math.round(Number(body.attachment_size_bytes))) : null;
+      const attEnc = attId && body.attachment_enc ? 1 : 0;
+      const attNonce = attId && body.attachment_nonce ? String(body.attachment_nonce).slice(0, 128) : null;
+
+      if (attId) {
+        const exists = await env.DB.prepare(`SELECT id FROM file_transfers WHERE id = ?1`).bind(attId).first();
+        if (!exists) return json({ error: 'Referenced attachment_file_id not found' }, 400);
+      }
 
       const upd = await env.DB.prepare(
         `UPDATE command_queue
-         SET status = ?1, result_summary = ?2, provider = ?3, decision_route = ?4, finished_at = ?5, updated_at = ?5
-         WHERE id = ?6 AND status = 'claimed'`
+         SET status = ?1, result_summary = ?2, result_enc = ?3, result_nonce = ?4,
+             attachment_file_id = ?5, attachment_filename = ?6, attachment_size_bytes = ?7,
+             attachment_enc = ?8, attachment_nonce = ?9,
+             provider = ?10, decision_route = ?11, finished_at = ?12, updated_at = ?12
+         WHERE id = ?13 AND status = 'claimed'`
       )
         .bind(
           status,
-          String(body.result_summary || '').slice(0, 1500),
+          String(body.result_summary || '').slice(0, resultEnc ? 6000 : MAX_RESULT_CHARS),
+          resultEnc,
+          resultNonce,
+          attId,
+          attName,
+          attSize,
+          attEnc,
+          attNonce,
           String(body.provider || '').slice(0, 64),
           String(body.decision_route || '').slice(0, 64),
           nowIso,
@@ -363,11 +420,24 @@ export default {
     }
 
     // --- Optional R2 temp file handoff (Desktop uploads, Mobile downloads, 1-hr default TTL) ---
+    if (path === '/api/relay/files' && method === 'GET') {
+      if (!(await bearerEquals(auth, env.MOBILE_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+      if (!env.FILES) return json({ files: [], r2_configured: false });
+      const nowIso = new Date().toISOString();
+      const rows = await env.DB.prepare(
+        `SELECT id, filename, content_type, size_bytes, enc, nonce, expires_at, created_at
+         FROM file_transfers WHERE expires_at >= ?1 ORDER BY created_at DESC LIMIT 20`
+      )
+        .bind(nowIso)
+        .all();
+      return json({ files: rows.results ?? [], r2_configured: true });
+    }
+
     if (path === '/api/relay/files' && method === 'POST') {
       if (!(await bearerEquals(auth, env.DESKTOP_TOKEN))) return json({ error: 'Unauthorized' }, 401);
       if (!env.FILES) return json({ error: 'r2_not_configured' }, 501);
       const declaredLen = Number(request.headers.get('Content-Length') || '0');
-      if (declaredLen > MAX_FILE_BYTES) {
+      if (declaredLen > MAX_FILE_BYTES + 1024) {
         return json({ error: 'File exceeds 25 MB limit' }, 413);
       }
       const fname = safeFilename(request.headers.get('X-File-Name'));
@@ -375,29 +445,33 @@ export default {
         return json({ error: 'Blocked file type for relay transfer' }, 400);
       }
       const bytes = await request.arrayBuffer();
-      if (bytes.byteLength === 0 || bytes.byteLength > MAX_FILE_BYTES) {
-        return json({ error: 'Invalid file size (must be 1..26214400 bytes)' }, 400);
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_FILE_BYTES + 1024) {
+        return json({ error: 'Invalid file size (must be 1..26215424 bytes)' }, 400);
       }
       const ttlSec = Math.max(300, Math.min(86400, Number(request.headers.get('X-TTL-Sec') || 3600) || 3600));
+      const fileEnc = request.headers.get('X-File-Enc') === '1' ? 1 : 0;
+      const fileNonce = fileEnc ? String(request.headers.get('X-File-Nonce') || '').slice(0, 128) : null;
       const now = new Date();
       const expiresIso = new Date(now.getTime() + ttlSec * 1000).toISOString();
       const fileId = crypto.randomUUID();
       const mime = String(request.headers.get('Content-Type') || 'application/octet-stream').slice(0, 120);
       await env.FILES.put(fileId, bytes, {
-        httpMetadata: { contentType: mime },
-        customMetadata: { filename: fname, expires_at: expiresIso },
+        httpMetadata: { contentType: fileEnc ? 'application/octet-stream' : mime },
+        customMetadata: { filename: fname, expires_at: expiresIso, enc: String(fileEnc) },
       });
       await env.DB.prepare(
-        `INSERT INTO file_transfers (id, filename, content_type, size_bytes, expires_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+        `INSERT INTO file_transfers (id, filename, content_type, size_bytes, enc, nonce, expires_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`
       )
-        .bind(fileId, fname, mime, bytes.byteLength, expiresIso, now.toISOString())
+        .bind(fileId, fname, mime, bytes.byteLength, fileEnc, fileNonce, expiresIso, now.toISOString())
         .run();
-      console.log(JSON.stringify({ event: 'file_uploaded', fileId, sizeBytes: bytes.byteLength, ttlSec }));
+      console.log(JSON.stringify({ event: 'file_uploaded', fileId, sizeBytes: bytes.byteLength, ttlSec, fileEnc }));
       return json({
         file_id: fileId,
         filename: fname,
         size_bytes: bytes.byteLength,
+        enc: Boolean(fileEnc),
+        nonce: fileNonce || '',
         expires_at: expiresIso,
         download_path: `/api/relay/files/${fileId}`,
       }, 201);
@@ -410,22 +484,24 @@ export default {
       let fileId: string;
       try { fileId = decodeURIComponent(fileMatch[1]); } catch { return json({ error: 'Invalid file id' }, 400); }
       const meta = await env.DB.prepare(
-        `SELECT id, filename, content_type, expires_at FROM file_transfers WHERE id = ?1`
+        `SELECT id, filename, content_type, enc, nonce, expires_at FROM file_transfers WHERE id = ?1`
       )
         .bind(fileId)
-        .first<{ id: string; filename: string; content_type: string; expires_at: string }>();
+        .first<{ id: string; filename: string; content_type: string; enc: number; nonce: string | null; expires_at: string }>();
       if (!meta || meta.expires_at < new Date().toISOString()) {
         return json({ error: 'File expired or not found' }, 404);
       }
       const obj = await env.FILES.get(fileId);
       if (!obj) return json({ error: 'File object missing' }, 404);
-      return new Response(obj.body, {
-        headers: {
-          'Content-Type': meta.content_type || 'application/octet-stream',
-          'Content-Disposition': `attachment; filename="${safeFilename(meta.filename)}"`,
-          'Cache-Control': 'no-store',
-        },
-      });
+      const headers: Record<string, string> = {
+        'Content-Type': meta.enc ? 'application/octet-stream' : (meta.content_type || 'application/octet-stream'),
+        'Content-Disposition': `attachment; filename="${safeFilename(meta.filename)}"`,
+        'Cache-Control': 'no-store',
+        'X-File-Name': safeFilename(meta.filename),
+        'X-File-Enc': meta.enc ? '1' : '0',
+      };
+      if (meta.enc && meta.nonce) headers['X-File-Nonce'] = meta.nonce;
+      return new Response(obj.body, { headers });
     }
 
     return json({ error: 'Not found' }, 404);

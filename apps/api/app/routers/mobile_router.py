@@ -9,11 +9,14 @@ Attention Context Pruner -> Laya System 1 -> Policy Gate -> System 2 (qwen2.5:3b
 """
 
 import ipaddress
+import json
+import mimetypes
 import socket
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
@@ -374,9 +377,11 @@ def mobile_command(
     route = str(res.get("route") or "")
     latency_ms = float(res.get("latency_ms") or 0.0)
     trace = res.get("decision_trace") or {}
+    attachment = res.get("attachment")
 
     row.status = status
-    row.result_summary = reply[:1500]
+    row.result_summary = reply[:3000]
+    row.attachment_meta_json = json.dumps(attachment) if isinstance(attachment, dict) else ""
     row.finished_at = utc_now_iso()
     session.add(row)
     session.add(ChatMessage(session_id="mobile_lan", source="mobile_lan", role="user", content=cmd[:2000], decision_route=route, status=status, remote_command_id=row.id))
@@ -385,7 +390,7 @@ def mobile_command(
     session.commit()
     container.vault.append_audit(
         "mobile_command_processed",
-        {"id": row.id, "provider": provider, "status": status, "system1_route": trace.get("system1_route", route)},
+        {"id": row.id, "provider": provider, "status": status, "system1_route": trace.get("system1_route", route), "has_attachment": bool(attachment)},
     )
     return {
         "id": row.id,
@@ -393,7 +398,25 @@ def mobile_command(
         "reply": reply,
         "provider": provider,
         "decision_trace": trace,
+        "attachment": attachment,
     }
+
+
+@router.get("/files/{download_token}")
+def mobile_download_direct_file(
+    download_token: str,
+    container: AppContainer = Depends(get_container),
+):
+    """Consume a single-use 10-min direct HTTPS download token issued by file_finder."""
+    entry = container.file_transfers.consume_direct_token(download_token)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Download link expired or already used.")
+    file_path, filename = entry
+    ok, reason, resolved = validate_shareable_file(file_path, vault_root=container.vault.root)
+    if not ok or resolved is None:
+        raise HTTPException(status_code=403, detail=reason)
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return FileResponse(str(resolved), media_type=mime, filename=filename)
 
 
 @router.post("/stop")

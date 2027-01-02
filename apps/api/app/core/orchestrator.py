@@ -254,6 +254,71 @@ class CommandOrchestrator:
         else:
             allow_gui_actions_for_turn = allow_gui_actions
 
+        # 1c-bis. Safe Allowlisted PDF / Document Finder & Send-to-Phone (remote channels only, 0 tokens)
+        if source in {"mobile", "mobile_queue", "relay"} and getattr(self.container, "file_transfers", None) is not None:
+            from app.mobile.file_finder import (
+                default_share_roots,
+                find_shareable_files,
+                parse_find_send_request,
+                prepare_file_handoff,
+            )
+
+            fs_req = parse_find_send_request(cmd)
+            if fs_req is not None:
+                sel_key = "relay" if source in {"mobile_queue", "relay"} else "mobile"
+                if fs_req["kind"] == "select_index":
+                    picked = self.container.file_transfers.pick_choice(sel_key, int(fs_req["index"]))
+                    if picked is not None:
+                        handoff = prepare_file_handoff(self.container, picked, source=source)
+                        return _done(
+                            str(handoff.get("reply") or "Done."),
+                            "file_finder",
+                            "completed" if handoff.get("ok") else "failed",
+                            "file_handoff",
+                            trace,
+                            attachment=handoff.get("attachment"),
+                        )
+                elif fs_req["kind"] == "find_send":
+                    roots = default_share_roots(
+                        self.container.vault.root,
+                        extra_roots=str(getattr(self.container.settings, "nexus_mobile_share_roots", "") or ""),
+                    )
+                    hits = find_shareable_files(
+                        list(fs_req.get("tokens") or []),
+                        roots=roots,
+                        vault_root=self.container.vault.root,
+                        ext_filter=fs_req.get("ext_filter"),
+                        limit=5,
+                    )
+                    if not hits:
+                        ext_lbl = fs_req.get("ext_filter") or "shareable file"
+                        return _done(
+                            f"No matching {ext_lbl} found in Downloads, Documents, Desktop, or vault documents.",
+                            "file_finder",
+                            "completed",
+                            "file_handoff",
+                            trace,
+                        )
+                    if len(hits) == 1 or fs_req.get("latest_only"):
+                        handoff = prepare_file_handoff(self.container, hits[0]["path"], source=source)
+                        return _done(
+                            str(handoff.get("reply") or "Done."),
+                            "file_finder",
+                            "completed" if handoff.get("ok") else "failed",
+                            "file_handoff",
+                            trace,
+                            attachment=handoff.get("attachment"),
+                        )
+                    self.container.file_transfers.save_choices(sel_key, [h["path"] for h in hits])
+                    lines = [f"{idx + 1}. {h['filename']} ({h['size_label']})" for idx, h in enumerate(hits)]
+                    return _done(
+                        "Found multiple matches — reply `send #N`:\n" + "\n".join(lines),
+                        "file_finder",
+                        "clarify",
+                        "file_handoff",
+                        trace,
+                    )
+
         # 1d. Feature-flagged L3 single-model action dispatcher (`nexus-action:1.5b-r5` + L2 guardrails)
         if (
             getattr(self.container.settings, "nexus_dispatcher_enabled", False)
@@ -267,7 +332,7 @@ class CommandOrchestrator:
                 self.container,
                 cmd,
                 dry_run=not allow_gui_actions_for_turn,
-                channel="remote" if source in {"mobile", "relay"} else "local",
+                channel="remote" if source in {"mobile", "mobile_queue", "relay"} else "local",
             )
             st = "blocked" if disp.get("blocked") else ("clarify" if disp.get("needs_clarify") else ("completed" if disp.get("ok") else "failed"))
             if disp.get("ok") or disp.get("blocked"):
@@ -281,17 +346,22 @@ class CommandOrchestrator:
                 )
 
         # 2. Native in-app actions (agy CLI/UI, doc/image gen, media/YouTube, tab/window nav, UIA click, safe hotkeys, typing)
-        if allow_gui_actions_for_turn:
+        if allow_gui_actions_for_turn or source in {"mobile", "mobile_queue", "relay"}:
             from app.desktop.app_agent import execute_in_app_command, parse_in_app_command
 
             in_app = parse_in_app_command(cmd, active_title=active_title)
-            if in_app is not None:
+            if in_app is not None and (allow_gui_actions_for_turn or in_app.get("kind") == "agy_task"):
                 outcome = execute_in_app_command(
                     in_app,
                     active_hwnd=active_hwnd,
                     active_title=active_title,
                     llm=self.container.llm,
                     browser_engine=getattr(self.container, "browser_engine", None),
+                    source=source,
+                    registry=getattr(self.container, "projects_registry", None),
+                    allow_remote_edits=bool(getattr(self.container.settings, "nexus_remote_agy_allow_edits", False)),
+                    agy_mode=str(getattr(self.container.settings, "nexus_remote_agy_mode", "ui_first") or "ui_first"),
+                    timeout_sec=int(getattr(self.container.settings, "nexus_remote_agy_timeout_sec", 180)),
                 )
                 sid = "agy_dispatch" if in_app.get("kind") == "agy_task" else "in_app_control"
                 self.container.skills.record_outcome(
