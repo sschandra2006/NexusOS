@@ -37,7 +37,7 @@ def client(isolated_container: AppContainer):
 
     app.dependency_overrides[get_container] = override_container
     app.dependency_overrides[get_session] = override_session
-    with TestClient(app) as tc:
+    with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as tc:
         yield tc
     app.dependency_overrides.clear()
 

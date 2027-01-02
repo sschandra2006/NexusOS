@@ -570,7 +570,7 @@ def _post_command(cmd: str, hwnd: Optional[int], title: str) -> dict:
         "/api/settings/local-command",
         data,
         "application/json",
-        timeout=65.0,
+        timeout=90.0,
     )
 
 

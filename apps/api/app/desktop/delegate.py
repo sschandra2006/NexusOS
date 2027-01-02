@@ -80,7 +80,7 @@ def delegate_task(
         if dry_run:
             return {"ok": True, "dry_run": True, "target": tid, "url": url, "had_secret_redacted": had_secret, "message": f"[dry-run] Would open {name}: {url}"}
         if browser_engine is not None:
-            res = browser_engine.open_url(url, new_tab=True)
+            res = browser_engine.open_url(url, new_tab=False)
             if res.get("ok"):
                 return {"ok": True, "target": tid, "url": url, "message": f"Opened {name} search for '{clean_task[:60]}'."}
         webbrowser.open_new_tab(url)

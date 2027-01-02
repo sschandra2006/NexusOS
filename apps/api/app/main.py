@@ -88,24 +88,27 @@ app.add_middleware(
 
 @app.middleware("http")
 async def remote_token_auth_middleware(request: Request, call_next):
-    """Enforce Bearer auth on non-loopback /api/* calls and fail closed on exposed binds."""
-    token = settings.nexus_remote_token.strip()
+    """Enforce Bearer auth on non-loopback / proxied /api/* calls and fail closed on exposed binds."""
+    from app.core.security import is_true_loopback_request
+
+    live_settings = get_container().settings
+    token = live_settings.nexus_remote_token.strip()
+    api_host = live_settings.nexus_api_host.strip().lower()
     is_protected = (
         request.url.path.startswith("/api/")
         and request.url.path not in {"/api/health", "/api/mobile/pair/exchange"}
     )
     if is_protected:
-        client_host = (request.client.host if request.client else "").strip().lower()
-        is_loopback = client_host in {"127.0.0.1", "::1", "localhost"}
+        is_loopback = is_true_loopback_request(request)
         if token and not is_loopback:
             auth = request.headers.get("Authorization", "")
             expected = f"Bearer {token}"
             if not secrets.compare_digest(auth, expected):
                 return JSONResponse(status_code=401, content={"detail": "Unauthorized: valid NEXUS_REMOTE_TOKEN required."})
-        elif not token and settings.nexus_api_host in {"0.0.0.0", "::"} and not is_loopback:
+        elif not token and api_host not in {"127.0.0.1", "::1", "localhost"} and not is_loopback:
             return JSONResponse(
                 status_code=403,
-                content={"detail": "Server bound to all interfaces without NEXUS_REMOTE_TOKEN; refusing remote request."},
+                content={"detail": "Server bound to non-loopback host without NEXUS_REMOTE_TOKEN; refusing remote request."},
             )
     return await call_next(request)
 

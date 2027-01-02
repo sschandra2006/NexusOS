@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import sys
 from typing import Any, Dict
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from app.core.security import is_true_loopback_request
 
 from app.connectors.mcp_catalog import (
     BUILTIN_MCP_CATALOG,
@@ -86,8 +87,11 @@ def mcp_catalog(container: AppContainer = Depends(get_container)) -> Dict[str, A
 @router.post("/registry")
 def upsert_federated_server(
     payload: McpServerEntryRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="MCP registry changes are localhost-only.")
     registry = _load_registry(container)
     existing = next((s for s in registry["servers"] if s.get("id") == payload.id), None)
     data = payload.model_dump()
@@ -116,8 +120,11 @@ def upsert_federated_server(
 def save_mcp_server_token(
     server_id: str,
     body: McpTokenSaveRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="MCP tokens can only be saved locally on Desktop.")
     registry = _load_registry(container)
     entry = next((s for s in registry["servers"] if s.get("id") == server_id), None)
     if entry is None:
@@ -142,9 +149,12 @@ def save_mcp_server_token(
 @router.post("/registry/{server_id}/verify")
 def verify_mcp_server(
     server_id: str,
+    request: Request,
     force_repin: bool = False,
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="MCP verification is localhost-only.")
     registry = _load_registry(container)
     entry = next((s for s in registry["servers"] if s.get("id") == server_id), None)
     if entry is None:

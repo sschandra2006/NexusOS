@@ -105,7 +105,7 @@ def test_live_api_endpoints_smoke(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         st = client.get("/api/live/status")
         assert st.status_code == 200
@@ -118,8 +118,11 @@ def test_live_api_endpoints_smoke(tmp_path: Path):
         assert client.post("/api/live/stop").status_code == 200
 
         # WebSocket connects cleanly and reports missing_key when no GEMINI_API_KEY is set
-        with client.websocket_connect("/api/live/ws?mode=guide&hwnd=practice://window") as ws:
-            first = ws.receive_json()
-            assert first["type"] == "error" and first["code"] == "missing_key"
+        from unittest.mock import patch
+
+        with patch("app.routers.live_router.get_container", return_value=c):
+            with client.websocket_connect("/api/live/ws?mode=guide&hwnd=practice://window") as ws:
+                first = ws.receive_json()
+                assert first["type"] == "error" and first["code"] == "missing_key"
     finally:
         app.dependency_overrides.clear()

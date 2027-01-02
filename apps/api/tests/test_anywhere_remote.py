@@ -151,6 +151,7 @@ def test_remote_agy_headless_plan_mode_and_project_allowlist(tmp_path: Path):
             source="mobile_queue",
             registry=c.projects_registry,
             allow_remote_edits=False,
+            agy_mode="headless_only",
         )
 
     assert ok["ok"] is True
@@ -213,7 +214,7 @@ def test_direct_one_time_download_token_and_end_to_end_mobile_route(tmp_path: Pa
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app, client=("127.0.0.1", 50001))
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50001))
     try:
         # Patch default_share_roots to strictly point at our tmp docs folder
         with patch("app.mobile.file_finder.default_share_roots", return_value=[docs]):
@@ -327,7 +328,7 @@ def test_agy_ui_first_types_enter_and_falls_back_when_locked(tmp_path: Path):
     assert res_ui["ok"] is True
     assert res_ui["provider"] == "antigravity_ui"
     assert typed == [("check status", 12345)]
-    assert keys == [(["enter"], 12345)]
+    assert keys == [(["ctrl", "l"], 12345), (["enter"], 12345)]
 
     # 2. Locked desktop -> falls back cleanly to headless agy.exe --mode plan
     with patch("app.desktop.app_agent._is_windows_locked", return_value=True), patch(

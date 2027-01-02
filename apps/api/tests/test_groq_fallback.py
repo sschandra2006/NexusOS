@@ -135,7 +135,7 @@ def test_voice_transcribe_uses_settings_keyring_groq_key_when_env_empty(monkeypa
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         with patch("app.llm.groq_client.transcribe_with_groq", side_effect=_fake_groq):
             r = client.post(

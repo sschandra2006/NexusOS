@@ -1,4 +1,4 @@
-# NEXUS Mobile `v1.1.0` — 100% Standalone Android `.apk` (Zero PocketPal AI)
+# NEXUS Mobile `v1.3.0` — 100% Standalone Android `.apk` (Zero PocketPal AI)
 
 ChatGPT / OpenCode-style mobile app with **strictly separated `Chat 0.5B` vs `Laptop` tabs**, embedded **`llama.cpp` (`arm64-v8a` JNI)**, local **`SQLite FTS5`** offline study & chat history, typo/glitch resilience, and a **3-tier zero-MCP public web crawler**.
 
@@ -17,7 +17,7 @@ ChatGPT / OpenCode-style mobile app with **strictly separated `Chat 0.5B` vs `La
 
 ## Release Build
 ```powershell
-git tag mobile-v1.1.0
-git push origin mobile-v1.1.0
+git tag mobile-v1.3.0
+git push origin mobile-v1.3.0
 ```
 Optional GitHub Secrets for signed release APKs: `ANDROID_KEYSTORE_B64`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`.

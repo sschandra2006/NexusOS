@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
+from app.core.security import is_true_loopback_request
 from app.deps import AppContainer, get_container, get_session
 from app.live.local_voice import detect_local_models
 from app.mobile.crypto_e2ee import generate_e2ee_key
@@ -154,8 +155,7 @@ def mobile_pair_info(container: AppContainer = Depends(get_container)) -> Dict[s
 @router.post("/pair/code")
 def mobile_issue_pair_code(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
     """Localhost-only: issue a single-use 6-digit pairing code (valid 5 min, max 5 guesses)."""
-    client_host = (request.client.host if request.client else "").strip().lower()
-    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
         raise HTTPException(status_code=403, detail="Pairing codes can only be generated locally on Desktop.")
     return {
         **container.pairing_codes.issue(),
@@ -186,8 +186,7 @@ def mobile_exchange_pair_code(
 @router.post("/relay/e2ee/rotate")
 def mobile_rotate_e2ee_key(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
     """Localhost-only: rotate the AES-256-GCM E2EE key stored strictly in SecretVault."""
-    client_host = (request.client.host if request.client else "").strip().lower()
-    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
         raise HTTPException(status_code=403, detail="Localhost only.")
     new_key = generate_e2ee_key()
     container.secrets.keyring.set_secret("nexus_relay_e2ee_key", new_key)
@@ -227,8 +226,11 @@ def relay_status(container: AppContainer = Depends(get_container)) -> Dict[str, 
 @router.post("/relay/config")
 def relay_config(
     payload: RelayConfigRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="Relay configuration is localhost-only.")
     url = payload.relay_url.strip().rstrip("/")
     if url:
         parsed = urlparse(url)
@@ -336,13 +338,21 @@ def mobile_relay_share_file(
     payload: MobileShareFileRequest,
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
-    """Validate and upload a safe file (<= 25 MB, no secrets/executables) to Relay R2 (1-hr TTL)."""
+    """Validate and upload a safe file (<= 25 MB, inside allowlisted share roots) to Relay R2 (1-hr TTL)."""
+    from app.mobile.file_finder import _is_within_root, default_share_roots
+
     ok, reason, resolved = validate_shareable_file(
         Path(payload.file_path),
         vault_root=container.vault.root,
     )
     if not ok or resolved is None:
         raise HTTPException(status_code=400, detail=reason)
+    roots = default_share_roots(
+        container.vault.root,
+        extra_roots=str(getattr(container.settings, "nexus_mobile_share_roots", "") or ""),
+    )
+    if not any(_is_within_root(resolved, r.resolve()) for r in roots):
+        raise HTTPException(status_code=403, detail="File must reside inside an allowlisted share folder.")
     res = container.relay.upload_relay_file(resolved, ttl_sec=payload.ttl_sec)
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=str(res.get("error") or "relay_upload_failed"))
@@ -370,7 +380,7 @@ def mobile_command(
     session.commit()
     session.refresh(row)
 
-    res = container.orchestrator.handle(cmd, source="mobile", allow_gui_actions=True)
+    res = container.orchestrator.handle(cmd, source="mobile", allow_gui_actions=False)
     reply = str(res.get("reply") or "")
     provider = str(res.get("provider") or "")
     status = str(res.get("status") or "completed")
@@ -458,8 +468,7 @@ def mobile_decide_approval(
 @router.post("/internal/unload-model")
 def internal_unload_model(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
     """Localhost-only shutdown hook called by nexus_app.pyw to flush VRAM/RAM on quit."""
-    client_host = request.client.host if request.client else ""
-    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
         raise HTTPException(status_code=403, detail="Localhost only.")
     container.desktop.emergency_stop("desktop_app_shutdown")
     unload_whisper(only_if_idle_sec=0.0)
@@ -482,8 +491,7 @@ def internal_shutdown(request: Request, container: AppContainer = Depends(get_co
     import ctypes
     import sys
 
-    client_host = request.client.host if request.client else ""
-    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
         raise HTTPException(status_code=403, detail="Localhost only.")
     container.desktop.emergency_stop("floating_mic_close")
     unload_whisper(only_if_idle_sec=0.0)

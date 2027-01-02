@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel import Session, select
 
 from app.connectors.google_suite import (
@@ -296,9 +296,14 @@ def panic_revoke_all(
 
 @router.post("/accounts/panic-unfreeze")
 def panic_unfreeze_all(
+    request: Request,
     container: AppContainer = Depends(get_container),
     session: Session = Depends(get_session),
 ) -> Dict[str, Any]:
+    from app.core.security import is_true_loopback_request
+
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="Unfreezing the vault is localhost-only.")
     container.secrets.set_frozen(False)
     rows = list(session.exec(select(ConnectedAccount)).all())
     for row in rows:

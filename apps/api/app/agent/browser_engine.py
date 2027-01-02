@@ -102,10 +102,21 @@ def _find_chrome_exe() -> Optional[str]:
 class BrowserEngine:
     """Thread-safe persistent Playwright CDP browser controller with ARIA snapshot refs."""
 
-    def __init__(self, vault: VaultManager, cdp_port: int = 9222) -> None:
+    def __init__(
+        self,
+        vault: VaultManager,
+        cdp_port: int = 9222,
+        chrome_profile: str = "nexus_chrome",
+        chrome_profile_dir: str = "",
+    ) -> None:
         self.vault = vault
         self.cdp_port = int(cdp_port or 9222)
-        self.profile_dir = vault.resolve_safe("browser_profiles/nexus_chrome")
+        override_dir = (chrome_profile_dir or "").strip()
+        if override_dir:
+            self.profile_dir = Path(override_dir).expanduser().resolve()
+        else:
+            prof = (chrome_profile or "nexus_chrome").strip() or "nexus_chrome"
+            self.profile_dir = vault.resolve_safe(f"browser_profiles/{prof}")
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         self.session_mgr = BrowserSessionManager(vault)
         self._stop_event = threading.Event()
@@ -707,7 +718,16 @@ class BrowserEngine:
             except Exception:
                 pass
 
-            # Wait briefly for QR screen or chat list
+            # Wait explicitly up to 8s for WhatsApp SPA to render either QR code or chat list
+            try:
+                page.wait_for_selector(
+                    "canvas[aria-label*='Scan' i], div[data-ref], div[contenteditable='true'][data-tab='3'], #pane-side",
+                    timeout=8000,
+                )
+            except Exception:
+                pass
+
+            # Check for QR login screen
             try:
                 if page.locator("canvas[aria-label*='Scan' i], div[data-ref]").count() > 0:
                     return {
@@ -718,12 +738,11 @@ class BrowserEngine:
             except Exception:
                 pass
 
-            # Find & open the configured self-chat strictly (never arbitrary remote recipients)
+            # Find & open the configured self-chat strictly (Playwright text regex avoids CSS selector breakage)
             opened = False
+            pat = re.compile(re.escape(chat_label), re.IGNORECASE)
             try:
-                direct = page.locator(
-                    f"span[title*='{safe_label}' i], div[aria-label*='{safe_label}' i]"
-                ).first
+                direct = page.get_by_text(pat).first
                 if direct.count() > 0:
                     direct.click(timeout=5000)
                     opened = True
@@ -741,9 +760,7 @@ class BrowserEngine:
                         search_box.click(timeout=5000)
                         search_box.fill(chat_label, timeout=5000)
                         page.wait_for_timeout(700)
-                        hit = page.locator(
-                            f"span[title*='{safe_label}' i], div[aria-label*='{safe_label}' i]"
-                        ).first
+                        hit = page.get_by_text(pat).first
                         if hit.count() > 0:
                             hit.click(timeout=5000)
                             opened = True

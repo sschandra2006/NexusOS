@@ -308,7 +308,7 @@ def test_provider_llamacpp_fallback_and_hardware_routes(tmp_path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         with patch.object(c.llm, "ollama_runtime_status", return_value={"ollama_online": False}), patch.object(
             c.llm.llamacpp, "is_online", return_value=False

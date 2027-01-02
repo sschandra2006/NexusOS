@@ -931,11 +931,13 @@
       }
     }
 
-    async function waitRelayResult(cmdId) {
+    async function waitRelayResult(cmdId, targetScope = state.scope, targetConvId = state.convId) {
+      let lastErr = '';
       for (let i = 0; i < 45; i++) {
         await new Promise((r) => setTimeout(r, 4000));
         try {
           const d = await relayFetch('/api/relay/commands');
+          lastErr = '';
           const row = (d.commands || []).find((c) => c.id === cmdId);
           if (!row) continue;
           if (['completed', 'blocked', 'failed', 'expired', 'needs_desktop'].includes(row.status)) {
@@ -954,17 +956,38 @@
                 source: 'relay',
               },
             }] : [];
-            await saveMsg('assistant', `${reply}\n\n\`relay · ${row.status}\``, srcs);
+            const formatted = `${reply}\n\n\`relay · ${row.status}\``;
+            // Write only into the original laptop thread so switching tabs never mixes replies!
+            if (state.scope === targetScope && state.convId === targetConvId) {
+              await saveMsg('assistant', formatted, srcs);
+            } else if (P.ChatHistory && targetConvId) {
+              await P.ChatHistory.appendMessage({ conversationId: targetConvId, role: 'assistant', content: formatted, sourcesJson: JSON.stringify(srcs) });
+            } else if (targetConvId) {
+              const all = _readLS(LOCAL_MSGS_KEY);
+              all.push({ id: 'm_' + Date.now(), convId: targetConvId, role: 'assistant', content: formatted, sources: srcs, ts: Date.now() });
+              _writeLS(LOCAL_MSGS_KEY, all.slice(-600));
+            }
             return;
           }
-        } catch {}
+        } catch (err) {
+          lastErr = String(err?.message || 'relay_error');
+          if (/401|Unauthorized/i.test(lastErr)) {
+            if (state.scope === targetScope && state.convId === targetConvId) {
+              await saveMsg('assistant', 'Relay auth error (401): check MOBILE_TOKEN in Settings.', []);
+            }
+            return;
+          }
+        }
       }
-      await saveMsg('assistant', 'Command is still queued on Relay — check back when your laptop wakes up.', []);
+      if (state.scope === targetScope && state.convId === targetConvId) {
+        await saveMsg('assistant', `Command is still queued on Relay${lastErr ? ` (${lastErr})` : ''} — check back when your laptop wakes up.`, []);
+      }
     }
 
     async function handleLaptopSend(rawText) {
       let directErr = null;
-      if (getBase() || (!P.LlamaEngine && location.protocol.startsWith('http'))) {
+      const canTryDirect = state.laptopOnline && (getBase() || (!P.LlamaEngine && location.protocol.startsWith('http')));
+      if (canTryDirect) {
         try {
           const res = await apiFetch('/api/mobile/command', {
             method: 'POST',
@@ -994,7 +1017,7 @@
             body: JSON.stringify({ id, command_text: cmdText, payload_enc: payloadEnc, nonce, ttl_hours: 12 }),
           });
           await saveMsg('assistant', `Queued via Cloudflare Relay${payloadEnc ? ' (E2EE)' : ''} — waiting for laptop...`, []);
-          waitRelayResult(id);
+          waitRelayResult(id, state.scope, state.convId);
           return;
         } catch (re) {
           await saveMsg('assistant', `Relay queue failed (${re.message}). Check Relay settings.`, []);
@@ -1066,7 +1089,11 @@
           els.statusDot.className = 'dot relay';
           els.laptopBadge.textContent = recent ? 'relay · online' : 'relay · queued';
           return;
-        } catch {}
+        } catch (re) {
+          els.statusDot.className = 'dot';
+          els.laptopBadge.textContent = /401|Unauthorized/i.test(String(re?.message || '')) ? 'relay · bad token' : 'relay · error';
+          return;
+        }
       }
       els.statusDot.className = 'dot';
       els.laptopBadge.textContent = 'offline';
@@ -1075,7 +1102,7 @@
     async function refreshModelBadge() {
       if (!P.LlamaEngine) {
         els.runtimeBadge.textContent = 'PWA + FTS5';
-        els.modelStatus.innerHTML = 'Browser PWA mode — install <strong>NexusMobile-v1.1.0.apk</strong> for built-in <code>llama.cpp</code> (zero PocketPal AI).';
+        els.modelStatus.innerHTML = 'Browser PWA mode — install <strong>NexusMobile-v1.3.0.apk</strong> for built-in <code>llama.cpp</code> (zero PocketPal AI).';
         return;
       }
       try {
@@ -1201,6 +1228,7 @@
         if (d.lan_url && !getBase()) localStorage.setItem(BASE_KEY, d.lan_url);
         if (d.relay_url) localStorage.setItem(RELAY_URL_KEY, d.relay_url);
         if (d.e2ee_key) localStorage.setItem(E2EE_KEY, d.e2ee_key);
+        else localStorage.removeItem(E2EE_KEY);
         els.tokenInput.value = d.remote_token || '';
         els.serverUrlInput.value = getBase();
         els.relayUrlInput.value = getRelayUrl();

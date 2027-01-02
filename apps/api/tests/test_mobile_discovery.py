@@ -62,8 +62,8 @@ def test_pair_info_exchange_and_e2ee_relay_sync(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app, client=("127.0.0.1", 50000))
-    remote_client = TestClient(app, client=("203.0.113.10", 50000))
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
+    remote_client = TestClient(app, base_url="http://127.0.0.1:8000", client=("203.0.113.10", 50000))
     try:
         # mDNS advertiser never raises and never leaks tokens
         adv = NexusMdnsAdvertiser(port=8000, fingerprint="abc123def456", has_relay=True, enabled=False)
@@ -100,14 +100,14 @@ def test_pair_info_exchange_and_e2ee_relay_sync(tmp_path: Path):
         # Encrypted command processed cleanly through relay_sync._process_one
         ct, nonce = encrypt_command("Give me a quick status check", key)
         res_ok = c.relay._process_one(
-            {"id": "enc-1", "command_text": ct, "payload_enc": 1, "nonce": nonce, "device_id": "v2338"},
+            {"id": "enc-1", "command_text": ct, "payload_enc": 1, "nonce": nonce, "device_id": "test-phone"},
             is_start_check=False,
         )
         assert res_ok["status"] not in {"failed"}
 
         # Tampered encrypted command fails safely
         res_bad = c.relay._process_one(
-            {"id": "enc-2", "command_text": ct[:-2] + "AA", "payload_enc": 1, "nonce": nonce, "device_id": "v2338"},
+            {"id": "enc-2", "command_text": ct[:-2] + "AA", "payload_enc": 1, "nonce": nonce, "device_id": "test-phone"},
             is_start_check=False,
         )
         assert res_bad["status"] == "failed" and res_bad["reason"] == "e2ee_auth_failed"

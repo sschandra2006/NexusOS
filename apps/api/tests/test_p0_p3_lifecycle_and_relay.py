@@ -54,7 +54,7 @@ def test_hardware_endpoints_and_durable_chat_history(tmp_path: Path):
     c = _make_container(tmp_path)
     app.dependency_overrides[get_container] = lambda: c
     try:
-        client = TestClient(app)
+        client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
         hw = client.get("/api/settings/hardware")
         assert hw.status_code == 200
         body = hw.json()

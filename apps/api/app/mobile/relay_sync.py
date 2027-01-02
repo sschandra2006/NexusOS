@@ -333,11 +333,36 @@ class CloudRelaySync:
 
     def _process_one(self, item: Dict[str, Any], is_start_check: bool) -> Dict[str, Any]:
         cloud_id = str(item.get("id") or "").strip()
+        replay_payload = None
+        if cloud_id:
+            with Session(self.container.engine) as session:
+                existing = session.exec(select(RemoteCommand).where(RemoteCommand.cloud_id == cloud_id)).first()
+                if existing:
+                    replay_att = None
+                    if existing.attachment_meta_json:
+                        try:
+                            parsed_att = json.loads(existing.attachment_meta_json)
+                            if isinstance(parsed_att, dict) and parsed_att.get("file_id"):
+                                replay_att = parsed_att
+                        except Exception:
+                            replay_att = None
+                    replay_payload = (cloud_id, existing.status, existing.result_summary, replay_att)
+        if replay_payload is not None:
+            if replay_payload[3] is not None:
+                self._post_result(replay_payload[0], replay_payload[1], replay_payload[2], "idempotent_replay", "cached", attachment=replay_payload[3])
+            else:
+                self._post_result(replay_payload[0], replay_payload[1], replay_payload[2], "idempotent_replay", "cached")
+            return {"cloud_id": replay_payload[0], "status": replay_payload[1], "deduped": True}
+
         raw_cmd = str(item.get("command_text") or "").strip()
         payload_enc = bool(item.get("payload_enc"))
         nonce = str(item.get("nonce") or "").strip()
+        e2ee_key = self._e2ee_key()
+        require_e2ee = bool(getattr(self.container.settings, "nexus_relay_require_e2ee", False))
+        if require_e2ee and e2ee_key and not payload_enc:
+            self._post_result(cloud_id, "blocked", "Plaintext command rejected: E2EE is required.", "e2ee_gate", "e2ee_required")
+            return {"cloud_id": cloud_id, "status": "blocked", "reason": "e2ee_required"}
         if payload_enc:
-            e2ee_key = (self.container.secrets.keyring.get_secret("nexus_relay_e2ee_key") or "").strip()
             if not (e2ee_key and nonce):
                 self._post_result(cloud_id, "failed", "Encrypted command received but E2EE key/nonce missing.", "e2ee_gate", "missing_key")
                 return {"cloud_id": cloud_id, "status": "failed", "reason": "missing_e2ee_key"}
@@ -351,17 +376,6 @@ class CloudRelaySync:
         created_at = item.get("created_at")
         expires_at = item.get("expires_at")
         stale_gui_sec = int(getattr(self.container.settings, "nexus_relay_stale_gui_sec", 1800))
-
-        replay_payload = None
-        with Session(self.container.engine) as session:
-            # At-most-once idempotency guard
-            if cloud_id:
-                existing = session.exec(select(RemoteCommand).where(RemoteCommand.cloud_id == cloud_id)).first()
-                if existing:
-                    replay_payload = (cloud_id, existing.status, existing.result_summary)
-        if replay_payload is not None:
-            self._post_result(replay_payload[0], replay_payload[1], replay_payload[2], "idempotent_replay", "cached")
-            return {"cloud_id": replay_payload[0], "status": replay_payload[1], "deduped": True}
 
         if not cmd:
             self._post_result(cloud_id, "failed", "Empty command ignored.", "validation", "empty")
@@ -412,6 +426,11 @@ class CloudRelaySync:
                     provider = str(orch_res.get("provider") or "")
                     status = str(orch_res.get("status") or "completed")
                     route = str(orch_res.get("route") or "")
+                    action_res = orch_res.get("action_result") or {}
+                    if is_stale_gui and (action_res.get("dry_run") or reply.startswith("[dry-run]")):
+                        mins = int(age_sec // 60)
+                        reply = f"Queued {mins}m ago — held for 1-click confirmation on Desktop so your screen isn't hijacked."
+                        status, provider, route = "needs_desktop", "freshness_gate", "freshness_gate"
                     att = orch_res.get("attachment")
                     if isinstance(att, dict) and att.get("file_id"):
                         attachment = att

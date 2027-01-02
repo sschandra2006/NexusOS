@@ -269,7 +269,7 @@ class CommandOrchestrator:
                 if fs_req["kind"] == "select_index":
                     picked = self.container.file_transfers.pick_choice(sel_key, int(fs_req["index"]))
                     if picked is not None:
-                        handoff = prepare_file_handoff(self.container, picked, source=source)
+                        handoff = prepare_file_handoff(self.container, picked, source=source, skip_whatsapp=not allow_gui_actions and source == "mobile_queue")
                         return _done(
                             str(handoff.get("reply") or "Done."),
                             "file_finder",
@@ -300,7 +300,7 @@ class CommandOrchestrator:
                             trace,
                         )
                     if len(hits) == 1 or fs_req.get("latest_only"):
-                        handoff = prepare_file_handoff(self.container, hits[0]["path"], source=source)
+                        handoff = prepare_file_handoff(self.container, hits[0]["path"], source=source, skip_whatsapp=not allow_gui_actions and source == "mobile_queue")
                         return _done(
                             str(handoff.get("reply") or "Done."),
                             "file_finder",
@@ -319,33 +319,7 @@ class CommandOrchestrator:
                         trace,
                     )
 
-        # 1d. Feature-flagged L3 single-model action dispatcher (`nexus-action:1.5b-r5` + L2 guardrails)
-        if (
-            getattr(self.container.settings, "nexus_dispatcher_enabled", False)
-            and harness_res.final_route != "chat_draft"
-            and not multistep_browser
-            and self.container.llm.active_provider() != "llamacpp"
-        ):
-            from app.core.dispatcher import dispatch_command_json
-
-            disp = dispatch_command_json(
-                self.container,
-                cmd,
-                dry_run=not allow_gui_actions_for_turn,
-                channel="remote" if source in {"mobile", "mobile_queue", "relay"} else "local",
-            )
-            st = "blocked" if disp.get("blocked") else ("clarify" if disp.get("needs_clarify") else ("completed" if disp.get("ok") else "failed"))
-            if disp.get("ok") or disp.get("blocked"):
-                return _done(
-                    str(disp.get("reply") or "Done."),
-                    str(disp.get("backend") or "dispatcher_r4"),
-                    st,
-                    str(disp.get("mode") or "dispatcher"),
-                    trace,
-                    action_result=disp,
-                )
-
-        # 2. Native in-app actions (agy CLI/UI, doc/image gen, media/YouTube, tab/window nav, UIA click, safe hotkeys, typing)
+        # 2. Native in-app actions FIRST (deterministic <1s, avoids dispatcher double-execution & timeouts)
         if allow_gui_actions_for_turn or source in {"mobile", "mobile_queue", "relay"}:
             from app.desktop.app_agent import execute_in_app_command, parse_in_app_command
 
@@ -380,6 +354,36 @@ class CommandOrchestrator:
                 st = "completed" if outcome.get("ok") else "failed"
                 return _done(reply, prov, st, "in_app", trace, action_result=outcome)
 
+        # 2b. Feature-flagged L3 single-model action dispatcher (`nexus-action:1.5b-r5` + L2 guardrails)
+        if (
+            getattr(self.container.settings, "nexus_dispatcher_enabled", False)
+            and harness_res.final_route != "chat_draft"
+            and not multistep_browser
+            and self.container.llm.active_provider() != "llamacpp"
+        ):
+            from app.core.dispatcher import dispatch_command_json
+
+            disp = dispatch_command_json(
+                self.container,
+                cmd,
+                dry_run=not allow_gui_actions_for_turn,
+                channel="remote" if source in {"mobile", "mobile_queue", "relay"} else "local",
+                active_hwnd=active_hwnd,
+                active_title=active_title,
+                source=source,
+            )
+            st = "blocked" if disp.get("blocked") else ("clarify" if disp.get("needs_clarify") else ("completed" if disp.get("ok") else "failed"))
+            # Return immediately on success, block, OR executed action failure (never double-execute!)
+            if disp.get("ok") or disp.get("blocked") or disp.get("error") != "dispatcher_invalid_json":
+                return _done(
+                    str(disp.get("reply") or "Done."),
+                    str(disp.get("backend") or "dispatcher_r4"),
+                    st,
+                    str(disp.get("mode") or "dispatcher"),
+                    trace,
+                    action_result=disp,
+                )
+
         # 3. Direct deterministic search URL for simple Chrome/Edge/Google searches (fast <50 ms)
         if allow_gui_actions_for_turn and action is not None and action.get("kind") == "open_url" and "google.com/search" in str(action.get("url", "")) and not (is_browser_active and "search inside" in cmd_clean_low):
             outcome = execute_safe_local_action(action)
@@ -404,6 +408,15 @@ class CommandOrchestrator:
 
         # 4. Multi-step browser / media Step-Graph recipes
         if allow_gui_actions_for_turn and multistep_browser:
+            # Fast-clarify ambiguous YouTube/media requests BEFORE launching Playwright or AgentLoop!
+            if re.search(r"\byoutube\b", cmd_clean_low) and re.search(r"\bplay\s+(?:a|any|some)\s+(?:song|video|music)\b", cmd_clean_low):
+                return _done(
+                    "Which song or artist would you like me to play on YouTube?",
+                    "clarify",
+                    "clarify",
+                    "step_graph",
+                    trace,
+                )
             graph_res = self.container.graph.run_command(cmd, dry_run=False, source=source)
             if graph_res.get("status") != "unmatched":
                 sid = str(graph_res.get("skill_id") or "youtube_play")
@@ -548,7 +561,7 @@ class CommandOrchestrator:
                 if ckind in {"uia_click", "hotkey"}:
                     from app.desktop.app_agent import execute_in_app_command
 
-                    outcome = execute_in_app_command(classified, active_hwnd=active_hwnd, active_title=active_title)
+                    outcome = execute_in_app_command(classified, active_hwnd=active_hwnd, active_title=active_title, source=source)
                     reply = str(outcome.get("message") or ("Done." if outcome.get("ok") else "In-app action failed."))
                     prov = str(outcome.get("provider") or "app_agent")
                     st = "completed" if outcome.get("ok") else "failed"
@@ -567,7 +580,7 @@ class CommandOrchestrator:
             if active_hwnd and allow_gui_actions:
                 from app.desktop.app_agent import execute_in_app_command
 
-                inspected = execute_in_app_command({"kind": "uia_inspect"}, active_hwnd=active_hwnd, active_title=active_title)
+                inspected = execute_in_app_command({"kind": "uia_inspect"}, active_hwnd=active_hwnd, active_title=active_title, source=source)
                 if inspected.get("ok") and inspected.get("controls"):
                     reply = f"Couldn't match that UI step directly. {inspected.get('message')}"
                     return _done(reply, "pywinauto_uia", "completed", "desktop_control", trace, action_result=inspected)

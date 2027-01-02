@@ -27,9 +27,18 @@ from app.models.db import utc_now_iso
 
 
 class StepGraphExecutor:
-    def __init__(self, vault: VaultManager, llm=None, max_history: int = 30) -> None:
+    def __init__(
+        self,
+        vault: VaultManager,
+        llm=None,
+        max_history: int = 30,
+        cdp_port: int = 9222,
+        chrome_profile: str = "nexus_chrome",
+    ) -> None:
         self.vault = vault
         self.llm = llm
+        self.cdp_port = int(cdp_port or 9222)
+        self.chrome_profile = (chrome_profile or "nexus_chrome").strip() or "nexus_chrome"
         self.history_path = vault.resolve_safe("logs/graph_history.jsonl")
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         self._stop_event = threading.Event()
@@ -143,7 +152,7 @@ class StepGraphExecutor:
         # Run Playwright in a dedicated clean worker script so the visible browser stays alive
         # for playback and never blocks FastAPI's asyncio event loop!
         worker_script = _build_playwright_worker_script(run["steps"])
-        profile_dir = self.vault.resolve_safe("browser_profiles/nexus_chrome")
+        profile_dir = self.vault.resolve_safe(f"browser_profiles/{self.chrome_profile}")
         profile_dir.mkdir(parents=True, exist_ok=True)
         py = sys.executable
         t0 = time.perf_counter()

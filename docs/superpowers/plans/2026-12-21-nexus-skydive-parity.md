@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.13 (`google-genai 3.8.0`, `fastapi 0.165.2`, `websockets 17.4`, `pywin32 312`, `pillow 13.0.0`, `ctypes` Win32, `pytest 9.2.0`) · React 19 + TypeScript + Web Audio API (`AudioWorklet`) · Safe Rust contract mirror (`crates/nexus-policy`) · Windows 11 X64.
 
-**Spec:** User request ("have all the features of Skydive") + [skydive_vs_nexus_comparison.md](file:///C:/Users/sscha/.gemini/antigravity/brain/0837695a-56de-4344-bd04-ca7705e5c1ac/skydive_vs_nexus_comparison.md) + attached Founder Labs 8-page PDF (safety invariants preserved).
+**Spec:** User request ("have all the features of Skydive") + companion Skydive-vs-NEXUS comparison + attached Founder Labs 8-page PDF (safety invariants preserved).
 
 ## Global Constraints
 

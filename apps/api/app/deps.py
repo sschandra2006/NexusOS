@@ -98,7 +98,12 @@ class AppContainer:
         self.skills = SkillOpsEngine(self.vault.root)
         self.task_cache = TaskCache(self.vault.root)
         self.evolution = EvolutionEngine(self.vault.root)
-        self.graph = StepGraphExecutor(self.vault, llm=self.llm)
+        self.graph = StepGraphExecutor(
+            self.vault,
+            llm=self.llm,
+            cdp_port=self.settings.nexus_cdp_port,
+            chrome_profile=self.settings.nexus_chrome_profile,
+        )
         from app.decision.minilm_router import MiniLMIntentRouter
 
         minilm_router = None
@@ -124,7 +129,12 @@ class AppContainer:
         self.job_search = JobSearchEngine(self.settings)
         self.resume_builder = RoleResumeBuilder(self.vault, self.llm)
         self.share_composer = AchievementShareComposer(self.vault, self.llm)
-        self.browser_engine = BrowserEngine(self.vault, cdp_port=self.settings.nexus_cdp_port)
+        self.browser_engine = BrowserEngine(
+            self.vault,
+            cdp_port=self.settings.nexus_cdp_port,
+            chrome_profile=self.settings.nexus_chrome_profile,
+            chrome_profile_dir=self.settings.nexus_chrome_profile_dir,
+        )
         self.desktop_engine = DesktopUIEngine(self.vault)
         self.lane_queue = LaneQueueManager()
         self.projects_registry = ProjectsRegistry(self.vault.root)

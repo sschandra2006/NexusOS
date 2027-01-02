@@ -44,18 +44,20 @@ Open **Dashboard → Local MCP Connectors**:
 3. Download **`nexus-mobile-0.5b-Q4_K_M.gguf` (`378.33 MB`)**.
 4. Set `temperature = 0.0`, **`repeat_penalty = 1.1`**, `context = 1024`, and chat **100% offline**!
 
-### Option B — Standalone Smart-Installer Android `.apk`
+### Option B — Standalone Smart-Installer Android `.apk` (Zero PocketPal AI)
 1. Trigger GitHub Actions APK build:
    ```powershell
-   git tag mobile-v1.0.0
-   git push origin mobile-v1.0.0
+   git tag mobile-v1.3.0
+   git push origin mobile-v1.3.0
    ```
    *(Optional GitHub Secrets for signed release APKs: `ANDROID_KEYSTORE_B64`, `KEYSTORE_PASS`, `KEY_ALIAS`, `KEY_PASS`.)*
-2. Download `NexusMobile-v1.0.0.apk` + `SHA256SUMS.txt` from GitHub Releases and install.
-3. Open **Control → Option A Setup**:
+2. Download `NexusMobile-v1.3.0.apk` + `SHA256SUMS.txt` from GitHub Releases and install.
+3. Open **`≡` → Settings · Model · Pairing**:
    - Tap **Download 0.5B GGUF** (downloads over HTTPS from Hugging Face, strictly checks SHA-256 `d3868e77c75359c7f832a59aaf8f1b172f5d6a602645e2a236ddf2de6bc5463e`).
    - Tap **Battery Unrestricted** (recommended on Samsung, Xiaomi, OnePlus, Vivo, Oppo, and other OEM Android skins so background connections aren't killed).
    - Offline **`SQLite FTS5`** cybersecurity & CTF study corpus (`cyber_corpus_lite.db`, `0.168 MB`, **zero MCP**) works immediately in airplane mode!
+   - **Defaults:** PDF delivery uses **`whatsapp_first`** (self-chat in dedicated Nexus Chrome CDP profile with Relay R2 / Direct HTTPS fallback). Project prompts use **`ui_first`** (focuses `antigravity.exe` window, types prompt, presses `Enter` when unlocked; headless `--mode plan` fallback when locked).
+   - **Android APK HTTPS note:** `NexusMobile-v1.3.0.apk` blocks plain LAN `http://` for safety — use **Tailscale HTTPS** (`https://<laptop>.<tailnet>.ts.net`) or your **Cloudflare Relay URL** (`https://nexus-relay.<you>.workers.dev`).
 
 ---
 

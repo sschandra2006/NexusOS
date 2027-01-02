@@ -254,7 +254,7 @@ def select_tools_for_command(command: str, active_title: str = "") -> List[str]:
         )
         if wants_media:
             return ["browser_open", "browser_act", "browser_extract_text", "system_media", "ask_user", "done"]
-        base = ["browser_open", "browser_snapshot", "browser_act", "browser_extract_text"]
+        base = ["research_fetch", "browser_open", "browser_snapshot", "browser_act"]
         if wants_research:
             base = ["research_fetch", "browser_open", "browser_extract_text"]
         elif wants_window:

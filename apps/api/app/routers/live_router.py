@@ -42,9 +42,13 @@ def stop_live(container: AppContainer = Depends(get_container)) -> Dict[str, Any
 
 @router.websocket("/ws")
 async def live_websocket(websocket: WebSocket):
+    from app.core.security import is_true_loopback_request
+
     container = get_container()
     token_req = container.settings.nexus_remote_token.strip()
-    if token_req:
+    api_host = container.settings.nexus_api_host.strip().lower()
+    is_loopback = is_true_loopback_request(websocket)
+    if token_req and not is_loopback:
         supplied = websocket.query_params.get("token", "")
         if not supplied:
             auth = websocket.headers.get("authorization", "")
@@ -52,6 +56,9 @@ async def live_websocket(websocket: WebSocket):
         if not secrets.compare_digest(supplied, token_req):
             await websocket.close(code=1008, reason="Unauthorized")
             return
+    elif not token_req and api_host not in {"127.0.0.1", "::1", "localhost"} and not is_loopback:
+        await websocket.close(code=1008, reason="Remote token required")
+        return
 
     await websocket.accept()
     mode = websocket.query_params.get("mode", "guide")

@@ -20,6 +20,7 @@ export const LocalSettingsPage: React.FC = () => {
   const [apiKey, setApiKey] = useState('');
   const [msg, setMsg] = useState('');
   const [setupInfo, setSetupInfo] = useState<any>(null);
+  const [pairCode, setPairCode] = useState<string>('');
 
   async function refresh() {
     const [h, m, v, g, p, a, rl, st] = await Promise.all([
@@ -87,8 +88,33 @@ export const LocalSettingsPage: React.FC = () => {
     refresh();
   }
 
+  async function issuePairCode() {
+    setMsg('');
+    const r = await fetch('/api/mobile/pair/code', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.code) {
+      setPairCode(d.code);
+      setMsg(`Pairing code ${d.code} valid for ${Math.round((d.expires_in_sec || 300) / 60)} min (single-use).`);
+    } else {
+      setMsg(d.detail || 'Could not issue pairing code.');
+    }
+    refresh();
+  }
+
+  async function rotateE2eeKey() {
+    setMsg('');
+    const r = await fetch('/api/mobile/relay/e2ee/rotate', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    setMsg(r.ok && d.e2ee_configured ? 'Rotated AES-256-GCM E2EE key in Windows Credential Manager. Re-pair phone to sync.' : (d.detail || 'Could not rotate E2EE key.'));
+    refresh();
+  }
+
   useEffect(() => {
     refresh();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 10000);
+    return () => window.clearInterval(timer);
   }, []);
 
   async function testOfflineVoice() {
@@ -338,8 +364,8 @@ export const LocalSettingsPage: React.FC = () => {
             type="password"
             value={relayToken}
             onChange={(e) => setRelayToken(e.target.value)}
-            placeholder="Desktop relay token -> WinVaultKeyring"
-            className="sm:w-60 rounded-lg bg-[#09090b] border border-white/10 px-3 py-1.5 text-xs text-white"
+            placeholder="DESKTOP_TOKEN only (not MOBILE_TOKEN)"
+            className="sm:w-64 rounded-lg bg-[#09090b] border border-white/10 px-3 py-1.5 text-xs text-white"
           />
           <button
             type="submit"
@@ -348,6 +374,36 @@ export const LocalSettingsPage: React.FC = () => {
             Save Relay
           </button>
         </form>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.05] text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-zinc-400">
+            <button
+              type="button"
+              onClick={issuePairCode}
+              className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 text-white font-medium"
+            >
+              Generate 6-Digit Pair Code
+            </button>
+            <button
+              type="button"
+              onClick={rotateE2eeKey}
+              className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 text-white font-medium"
+            >
+              Rotate E2EE Key
+            </button>
+            {pairCode && (
+              <span className="font-mono text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 rounded px-2 py-0.5">
+                Code: {pairCode}
+              </span>
+            )}
+            <span>E2EE: <strong className={pair?.e2ee_configured ? 'text-emerald-300' : 'text-zinc-300'}>{pair?.e2ee_configured ? 'ON (AES-256-GCM)' : 'off'}</strong></span>
+          </div>
+          {relay?.last_error && (
+            <span className="font-mono text-red-300 bg-red-950/50 border border-red-500/30 rounded px-2 py-0.5">
+              Relay error: {relay.last_error}
+            </span>
+          )}
+        </div>
       </section>
 
       {/* Connections (Tier 1 WinVaultKeyring + Tier 2 Isolated Browser Profiles) */}

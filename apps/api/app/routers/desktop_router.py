@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -69,8 +69,13 @@ def get_start_menu_apps() -> List[Dict[str, str]]:
 @router.post("/live-input")
 def toggle_live_input(
     payload: LiveInputToggleRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
+    from app.core.security import is_true_loopback_request
+
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="Live input toggle is localhost-only.")
     return container.desktop.set_live_input(payload.enabled)
 
 
@@ -102,9 +107,14 @@ def reset_practice(container: AppContainer = Depends(get_container)) -> Dict[str
 @router.post("/runs/start")
 def start_run(
     payload: StartRunRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
     session: Session = Depends(get_session),
 ) -> Dict[str, Any]:
+    from app.core.security import is_true_loopback_request
+
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="Desktop runs must be started locally on Desktop.")
     try:
         return container.desktop.start_run(session, payload.task, payload.hwnd, payload.mode)
     except Exception as exc:

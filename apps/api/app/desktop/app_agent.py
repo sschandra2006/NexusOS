@@ -210,7 +210,17 @@ def _parse_antigravity_task(text: str, active_title: str = "") -> Optional[Dict[
         model = "gemini" if "gemini" in nlow else ""
         # Extract optional project
         proj = ""
-        proj_m = re.search(r"\b(?:for|in)\s+(?:the\s+)?(?:opened\s+)?project\s+([a-z0-9 _-]+?)(?:[.!?,]|$)", norm, flags=re.IGNORECASE)
+        proj_m = re.search(
+            r"\b(?:for|in|to)\s+(?:the\s+)?(?:opened\s+)?project\s+([a-z0-9 _-]+?)(?:\s+and\b|[.!?,]|$)",
+            norm,
+            flags=re.IGNORECASE,
+        )
+        if not proj_m:
+            proj_m = re.search(
+                r"\bproject\s+(?:to\s+(?:the\s+)?|is\s+|named\s+)?([a-z0-9 _-]+?)(?:\s+and\b|\s+then\b|[.!?,]|$)",
+                norm,
+                flags=re.IGNORECASE,
+            )
         if proj_m:
             proj = proj_m.group(1).strip()
         elif re.search(r"\bin\s+(NEXUS|NexusOS)\b", norm, flags=re.IGNORECASE):
@@ -232,6 +242,7 @@ def _parse_antigravity_task(text: str, active_title: str = "") -> Optional[Dict[
             task_prompt = re.sub(r"\s+(?:in|to|with)\s+antigravity.*$", "", task_prompt, flags=re.IGNORECASE).strip()
             task_prompt = re.sub(r"\s+(?:with|using)\s+gemini.*$", "", task_prompt, flags=re.IGNORECASE).strip()
             task_prompt = re.sub(r"\s+(?:for|in|on)\s+(?:the\s+)?(?:opened\s+)?project.*$", "", task_prompt, flags=re.IGNORECASE).strip()
+            task_prompt = re.sub(r"\s+(?:and\s+)?(?:press|hit)?\s*(?:enter|return|submit)$", "", task_prompt, flags=re.IGNORECASE).strip(" .,'\"")
             if task_prompt and task_prompt.lower() not in {"hello in", "to", "it"}:
                 return {"kind": "agy_task", "prompt": task_prompt, "project": proj, "model": model}
 
@@ -689,7 +700,8 @@ def _find_antigravity_window_for_project(project_dir: str = "", project_name: st
         title = (win32gui.GetWindowText(hwnd) or "").lower()
         if any(tok in title for tok in _SELF_OVERLAY_TITLES):
             return True
-        if "antigravity" in title:
+        exe = _window_process_exe(hwnd)
+        if exe == "antigravity.exe" or "antigravity" in title:
             if any_agy_hit is None:
                 any_agy_hit = hwnd
             if hints and any(h in title for h in hints):
@@ -698,7 +710,7 @@ def _find_antigravity_window_for_project(project_dir: str = "", project_name: st
         return True
 
     win32gui.EnumWindows(_enum, None)
-    return exact_hit if hints else any_agy_hit
+    return exact_hit or any_agy_hit
 
 
 def execute_in_app_command(
@@ -757,11 +769,15 @@ def execute_in_app_command(
                 "provider": "cdp_media",
                 "message": "No controllable browser session attached on CDP 9222. Open the site through NEXUS Chrome first.",
             }
-        # YouTube fallback: open YouTube search results for the title in Chrome
+        # YouTube fallback: reuse attached Chrome tab if CDP is available, else open URL
         from urllib.parse import quote_plus
         from app.live.local_actions import _open_url
 
         s_url = f"https://www.youtube.com/results?search_query={quote_plus(v_query)}"
+        if browser_engine is not None and getattr(browser_engine, "_is_cdp_alive", lambda: False)():
+            out_cdp = browser_engine.open_url(s_url, new_tab=False)
+            if out_cdp.get("ok"):
+                return {"ok": True, "provider": "cdp_media", "url": s_url, "message": f"Opened YouTube search for '{v_query}'."}
         out = _open_url(s_url, prefer_chrome=True)
         return {
             "ok": bool(out.get("executed")),
@@ -891,6 +907,10 @@ def execute_in_app_command(
         if proj_name:
             if registry is not None:
                 spec = registry.get(proj_name)
+                if not spec and not is_remote and proj_name.lower() in {"nexus", "nexusos"}:
+                    from app.core.config import REPO_ROOT
+
+                    spec = {"id": "nexusos", "local_path": str(REPO_ROOT), "enabled": True}
                 if not spec:
                     return {
                         "ok": False,
@@ -927,18 +947,22 @@ def execute_in_app_command(
                     from app.desktop.win_input import send_hotkey, send_unicode_text
 
                     agy_hwnd: Optional[int] = None
-                    if not proj_name and active_hwnd and "antigravity" in (active_title or "").lower():
+                    if not proj_name and active_hwnd and (
+                        _window_process_exe(int(active_hwnd)) == "antigravity.exe"
+                        or "antigravity" in (active_title or "").lower()
+                    ):
                         agy_hwnd = int(active_hwnd)
                     if not agy_hwnd:
                         agy_hwnd = _find_antigravity_window_for_project(proj_dir, proj_name)
-                    if not agy_hwnd and agy_bin:
-                        launch_args = [agy_bin, proj_dir] if proj_dir else [agy_bin]
-                        subprocess.Popen(launch_args, close_fds=True)
-                        for _ in range(24):
-                            time.sleep(0.5)
-                            agy_hwnd = _find_antigravity_window_for_project(proj_dir, proj_name)
-                            if agy_hwnd:
-                                break
+                    if not agy_hwnd:
+                        gui_exe = shutil.which("antigravity") or shutil.which("antigravity.exe")
+                        if gui_exe:
+                            subprocess.Popen([gui_exe, *([proj_dir] if proj_dir else [])], close_fds=True)
+                            for _ in range(16):
+                                time.sleep(0.5)
+                                agy_hwnd = _find_antigravity_window_for_project(proj_dir, proj_name)
+                                if agy_hwnd:
+                                    break
                     if agy_hwnd:
                         _focus_hwnd(int(agy_hwnd))
                         time.sleep(0.3)
@@ -949,6 +973,9 @@ def execute_in_app_command(
                                 "project": proj_name,
                                 "message": f"Opened project '{proj_name or Path(proj_dir).name}' in Antigravity.",
                             }
+                        # Focus agent/chat input box cleanly before typing
+                        send_hotkey(["ctrl", "l"], expected_hwnd=int(agy_hwnd))
+                        time.sleep(0.15)
                         count = send_unicode_text(prompt, expected_hwnd=int(agy_hwnd))
                         time.sleep(0.1)
                         send_hotkey(["enter"], expected_hwnd=int(agy_hwnd))
@@ -965,8 +992,19 @@ def execute_in_app_command(
 
         if not agy_bin:
             return {"ok": False, "provider": "agy_cli", "message": "agy.exe CLI not found on PATH."}
+        actual_timeout = max(15, min(300, int(timeout_sec if is_remote else 45)))
         mode = "accept-edits" if (allow_remote_edits or not is_remote) else "plan"
-        cmd_args = [agy_bin, "-p", prompt, "--mode", mode, "--output-format", "text"]
+        cmd_args = [
+            agy_bin,
+            "-p",
+            prompt,
+            "--mode",
+            mode,
+            "--output-format",
+            "text",
+            "--print-timeout",
+            f"{actual_timeout}s",
+        ]
         if proj_dir:
             cmd_args += ["--add-dir", proj_dir]
         try:
@@ -974,7 +1012,7 @@ def execute_in_app_command(
                 cmd_args,
                 capture_output=True,
                 text=True,
-                timeout=max(15, min(300, int(timeout_sec if is_remote else 60))),
+                timeout=actual_timeout + 5,
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
             raw_out = (proc.stdout or proc.stderr or "").strip()
@@ -988,7 +1026,7 @@ def execute_in_app_command(
                 "message": msg,
             }
         except subprocess.TimeoutExpired:
-            return {"ok": False, "provider": "agy_cli", "message": f"Antigravity timed out after {int(timeout_sec)}s."}
+            return {"ok": False, "provider": "agy_cli", "message": f"Antigravity timed out after {actual_timeout}s."}
         except Exception as exc:
             err_safe, _ = redact_secrets(str(exc)[:240])
             return {"ok": False, "provider": "agy_cli", "message": f"Antigravity dispatch failed: {err_safe}"}

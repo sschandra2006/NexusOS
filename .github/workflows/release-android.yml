@@ -81,7 +81,7 @@ jobs:
         run: |
           mkdir -p dist
           VER="${GITHUB_REF_NAME#mobile-}"
-          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="v1.1.0"; fi
+          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="v1.3.0"; fi
           if [ -f apps/mobile-android/android/app/build/outputs/apk/release/app-release.apk ]; then
             APK_SRC=apps/mobile-android/android/app/build/outputs/apk/release/app-release.apk
           else

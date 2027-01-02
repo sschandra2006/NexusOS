@@ -212,7 +212,14 @@ def validate_plan_hooks(plan: WorkflowPlan, *, channel: str = "local") -> Option
     return None
 
 
-def _execute_once_steps(container, steps: List[StepSpec]) -> Dict[str, Any]:
+def _execute_once_steps(
+    container,
+    steps: List[StepSpec],
+    *,
+    active_hwnd: Optional[int] = None,
+    active_title: str = "",
+    source: str = "desktop_ui",
+) -> Dict[str, Any]:
     """Execute validated safe `once` steps via existing local/desktop/browser/print helpers."""
     from app.browser.blood_client import BloodBrowserClient
     from app.desktop.print_tool import print_pdf
@@ -243,7 +250,7 @@ def _execute_once_steps(container, steps: List[StepSpec]) -> Dict[str, Any]:
                 url = str(a.get("url") or "").strip()
                 be = getattr(container, "browser_engine", None)
                 if be is not None:
-                    res = {"tool": t, **be.open_url(url, new_tab=True)}
+                    res = {"tool": t, **be.open_url(url, new_tab=bool(a.get("new_tab", False)))}
                 else:
                     out = execute_safe_local_action({"kind": "open_url", "url": url, "prefer_chrome": True, "label": url})
                     res = {"ok": bool(out.get("executed")), "tool": t, "url": url}
@@ -286,12 +293,22 @@ def _execute_once_steps(container, steps: List[StepSpec]) -> Dict[str, Any]:
                 from app.desktop.app_agent import execute_in_app_command
 
                 if t == "ui_act" and a.get("action") == "hotkey" and isinstance(a.get("keys"), list):
-                    payload = {"kind": "hotkey", "hotkey": "+".join(str(k) for k in a["keys"])}
+                    payload = {"kind": "hotkey", "keys": [str(k) for k in a["keys"]]}
+                elif t == "ui_act" and a.get("action") == "type_text":
+                    payload = {"kind": "type_text", "target": str(a.get("target") or "active"), "text": str(a.get("text") or "")}
                 elif t == "system_media":
-                    payload = {"kind": "media_control", "action": str(a.get("action") or "")}
+                    payload = {"kind": "media", "action": str(a.get("action") or "")}
                 else:
                     payload = {"kind": t, **a}
-                res = {"tool": t, **execute_in_app_command(payload)}
+                res = {
+                    "tool": t,
+                    **execute_in_app_command(
+                        payload,
+                        active_hwnd=active_hwnd,
+                        active_title=active_title,
+                        source=source,
+                    ),
+                }
                 last_receipt = "Done." if res.get("ok") else f"Failed: {t}."
             else:
                 res = {"ok": False, "tool": t, "error": f"unsupported_step:{t}"}
@@ -362,7 +379,16 @@ def _compile_with_llm(container, clean_cmd: str) -> tuple[Optional[WorkflowPlan]
     return plan, tokens_used, raw
 
 
-def dispatch_command_json(container, command: str, *, dry_run: bool = False, channel: str = "local") -> Dict[str, Any]:
+def dispatch_command_json(
+    container,
+    command: str,
+    *,
+    dry_run: bool = False,
+    channel: str = "local",
+    active_hwnd: Optional[int] = None,
+    active_title: str = "",
+    source: str = "desktop_ui",
+) -> Dict[str, Any]:
     """Compile and validate/dispatch a command via L2 hooks -> fast-path/cache -> 1.5B R4 schema-constrained JSON."""
     t0 = time.perf_counter()
     normalized = normalize_voice_typos(command)
@@ -465,7 +491,13 @@ def dispatch_command_json(container, command: str, *, dry_run: bool = False, cha
                 "message": f"Compiled {len(plan.steps)}-step action plan.",
             }
         else:
-            exec_out = _execute_once_steps(container, plan.steps)
+            exec_out = _execute_once_steps(
+                container,
+                plan.steps,
+                active_hwnd=active_hwnd,
+                active_title=active_title,
+                source=source,
+            )
             out = {
                 **exec_out,
                 "mode": "once",

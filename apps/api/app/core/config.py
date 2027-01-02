@@ -131,11 +131,14 @@ class Settings(BaseSettings):
     nexus_relay_token: str = ""
     nexus_relay_poll_sec: int = 20
     nexus_relay_stale_gui_sec: int = 1800
+    nexus_relay_require_e2ee: bool = False
     nexus_remote_agy_allow_edits: bool = False
     nexus_remote_agy_mode: str = "ui_first"  # ui_first | headless_only
     nexus_remote_agy_timeout_sec: int = 180
     nexus_pdf_delivery_mode: str = "whatsapp_first"  # whatsapp_first | relay_only | direct_only
     nexus_whatsapp_self_chat: str = "Message yourself"
+    nexus_chrome_profile: str = "nexus_chrome"
+    nexus_chrome_profile_dir: str = ""
     nexus_mobile_share_roots: str = ""
     nexus_mdns_enabled: bool = True
 

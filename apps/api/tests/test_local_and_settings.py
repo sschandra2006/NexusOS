@@ -30,7 +30,7 @@ def test_settings_models_and_gemini_key_never_leaked(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         m = client.get("/api/settings/models")
         assert m.status_code == 200

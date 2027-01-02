@@ -198,6 +198,37 @@ def is_remote_approvable(risk_tier: str) -> bool:
     return (risk_tier or "").lower() not in {"critical"}
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_PROXY_HEADERS = (
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "forwarded",
+    "tailscale-user-login",
+    "cf-connecting-ip",
+)
+
+
+def is_true_loopback_request(request: Any) -> bool:
+    """Return True ONLY for direct local requests (never reverse-proxied Tailscale/Cloudflare calls)."""
+    client_host = (request.client.host if getattr(request, "client", None) else "").strip().lower()
+    if client_host not in _LOOPBACK_HOSTS:
+        return False
+    headers = getattr(request, "headers", {}) or {}
+    for h in _PROXY_HEADERS:
+        if headers.get(h):
+            return False
+    host_hdr = str(headers.get("host") or "").strip().lower()
+    if host_hdr:
+        # Strip optional :port while preserving bracketed IPv6 [::1]
+        if host_hdr.startswith("["):
+            host_only = host_hdr.split("]", 1)[0].lstrip("[")
+        else:
+            host_only = host_hdr.split(":", 1)[0]
+        if host_only not in _LOOPBACK_HOSTS:
+            return False
+    return True
+
+
 class KeyringBackend:
     """Wrapper over Windows Credential Manager / macOS Keychain via keyring with memory-only fallback."""
 

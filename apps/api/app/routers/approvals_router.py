@@ -48,8 +48,9 @@ def decide_approval(
     container: AppContainer = Depends(get_container),
     session: Session = Depends(get_session),
 ) -> Dict[str, Any]:
-    client_host = (request.client.host if request.client else "").strip().lower()
-    is_loopback = client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+    from app.core.security import is_true_loopback_request
+
+    is_loopback = is_true_loopback_request(request)
     channel = "local" if is_loopback and not request.headers.get("Authorization") else "remote"
     try:
         updated = container.approvals.decide(

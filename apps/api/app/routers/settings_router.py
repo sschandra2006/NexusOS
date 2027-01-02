@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from typing import Any, Dict
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -205,8 +205,13 @@ def delete_chat_message(msg_id: int, session: Session = Depends(get_session)) ->
 @router.post("/gemini-key")
 def save_gemini_key(
     payload: GeminiKeyRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
+    from app.core.security import is_true_loopback_request
+
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="API keys can only be modified locally on Desktop.")
     key = payload.api_key.strip()
     if len(key) < 12:
         raise HTTPException(status_code=400, detail="Enter a valid Google AI Studio Gemini API key.")
@@ -220,7 +225,11 @@ def save_gemini_key(
 
 
 @router.delete("/gemini-key")
-def delete_gemini_key(container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
+def delete_gemini_key(request: Request, container: AppContainer = Depends(get_container)) -> Dict[str, Any]:
+    from app.core.security import is_true_loopback_request
+
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="API keys can only be deleted locally on Desktop.")
     container.secrets.keyring.delete_secret("gemini_api_key")
     container.settings.gemini_api_key = ""
     container.vault.append_audit("gemini_key_deleted", {"configured": False})
@@ -269,21 +278,25 @@ def _load_system2_context(container: AppContainer, cmd: str):
 @router.post("/local-command")
 def run_local_command(
     payload: LocalVoiceCommandRequest,
+    request: Request,
     container: AppContainer = Depends(get_container),
     session: Session = Depends(get_session),
 ) -> Dict[str, Any]:
     """Handle a spoken or typed command via the unified CommandOrchestrator."""
+    from app.core.security import is_true_loopback_request
+
     cmd = clean_dictation_text(payload.command)
     if not cmd:
         raise HTTPException(status_code=400, detail="Command text is required.")
-    src = (payload.source or "desktop_ui").strip()[:40]
+    is_local = is_true_loopback_request(request) and not request.headers.get("Authorization")
+    src = (payload.source or "desktop_ui").strip()[:40] if is_local else "mobile"
     res = container.orchestrator.handle(
         cmd,
         source=src,
         mode=payload.mode,
-        active_hwnd=payload.active_hwnd,
-        active_title=payload.active_title,
-        allow_gui_actions=True,
+        active_hwnd=payload.active_hwnd if is_local else None,
+        active_title=payload.active_title if is_local else "",
+        allow_gui_actions=is_local,
     )
     _record_chat(
         session,

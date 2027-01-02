@@ -47,7 +47,7 @@ def test_voice_reference_route_removed(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         assert client.get("/api/voice/reference").status_code == 404
         vs = client.get("/api/voice/status")

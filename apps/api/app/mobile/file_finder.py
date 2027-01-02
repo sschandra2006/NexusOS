@@ -153,7 +153,7 @@ def parse_find_send_request(command: str) -> Optional[Dict[str, Any]]:
         return None
     # Never hijack explicit project/web/print/whatsapp-watch prompts
     low = raw.lower()
-    if any(w in low for w in ("print ", "whatsapp", "antigravity", "in project ", "prompt ")):
+    if any(w in low for w in ("print ", "whatsapp watch", "watch whatsapp", "antigravity", "in project ", "prompt ")):
         return None
 
     ext_filter: Optional[str] = None
@@ -204,16 +204,17 @@ def find_shareable_files(
     limit: int = 5,
     max_bytes: int = MAX_RELAY_FILE_BYTES,
 ) -> List[Dict[str, Any]]:
-    """Scan allowlisted roots safely and return ranked valid shareable files."""
-    scanned = 0
+    """Scan allowlisted roots safely (per-root cap so huge Downloads never starves Documents)."""
+    per_root_cap = 800
     seen_resolved: set[Path] = set()
     matches: List[Tuple[float, float, Path, int]] = []
 
     for root in roots:
-        if scanned >= MAX_SCAN_FILES:
-            break
+        root_scanned = 0
         root_r = root.resolve()
         for dirpath, dirnames, filenames in os.walk(root_r, followlinks=False):
+            if root_scanned >= per_root_cap:
+                break
             rel = Path(dirpath).resolve().relative_to(root_r)
             if len(rel.parts) >= MAX_SCAN_DEPTH:
                 dirnames[:] = []
@@ -221,9 +222,9 @@ def find_shareable_files(
                 dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIR_NAMES and not d.startswith(".")]
 
             for fname in filenames:
-                if scanned >= MAX_SCAN_FILES:
+                if root_scanned >= per_root_cap:
                     break
-                scanned += 1
+                root_scanned += 1
                 p = Path(dirpath) / fname
                 if ext_filter and p.suffix.lower() != ext_filter.lower():
                     continue
@@ -274,6 +275,7 @@ def prepare_file_handoff(
     file_path: Path,
     *,
     source: str,
+    skip_whatsapp: bool = False,
 ) -> Dict[str, Any]:
     """Deliver validated file via WhatsApp Web self-chat first (default), falling back to R2 / direct HTTPS."""
     ok, reason, resolved = validate_shareable_file(file_path, vault_root=container.vault.root)
@@ -290,7 +292,7 @@ def prepare_file_handoff(
     self_chat = str(getattr(settings, "nexus_whatsapp_self_chat", "Message yourself") or "Message yourself").strip()
     wa_note = ""
 
-    if delivery_mode == "whatsapp_first":
+    if delivery_mode == "whatsapp_first" and not skip_whatsapp:
         be = getattr(container, "browser_engine", None)
         send_fn = getattr(be, "send_whatsapp_document", None)
         if callable(send_fn):

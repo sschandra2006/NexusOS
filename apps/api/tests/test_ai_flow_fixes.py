@@ -73,7 +73,7 @@ def test_unmatched_multistep_clarifies_instead_of_opening_chrome_or_poisoning_ca
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         cmd = "Open Chrome and I'll open Chrome and search for him."
         assert is_multistep_browser_command(cmd) is True

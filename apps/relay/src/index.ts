@@ -8,7 +8,7 @@
  * - Zero AI models and zero vault credentials stored in the cloud.
  * - Constant-time token comparison via Web Crypto SHA-256 + timingSafeEqual fallback.
  * - Atomic `queued -> claimed` transitions prevent double execution on Desktop.
- * - Daily cron prunes completed/expired rows older than 14 days.
+ * - Hourly cron prunes completed/expired rows older than 14 days and expired R2 objects.
  */
 
 export interface Env {
@@ -39,12 +39,21 @@ function fileExt(name: string): string {
   return dot >= 0 ? name.slice(dot).toLowerCase() : '';
 }
 
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-File-Name, X-TTL-Sec, X-File-Enc, X-File-Nonce',
+  'Access-Control-Expose-Headers': 'X-File-Name, X-File-Enc, X-File-Nonce',
+  'Access-Control-Max-Age': '86400',
+};
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...CORS_HEADERS,
     },
   });
 }
@@ -217,6 +226,10 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
+
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
 
     // Serve thin HTTPS Mobile PWA (zero secrets in HTML)
     if (method === 'GET' && (path === '/' || path === '/mobile' || path === '/mobile/')) {
@@ -499,6 +512,7 @@ export default {
         'Cache-Control': 'no-store',
         'X-File-Name': safeFilename(meta.filename),
         'X-File-Enc': meta.enc ? '1' : '0',
+        ...CORS_HEADERS,
       };
       if (meta.enc && meta.nonce) headers['X-File-Nonce'] = meta.nonce;
       return new Response(obj.body, { headers });

@@ -32,7 +32,7 @@ def _make_client(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    return c, TestClient(app)
+    return c, TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
 
 
 def test_mcp_catalog_vault_token_pinning_and_rug_pull_halt(tmp_path: Path):

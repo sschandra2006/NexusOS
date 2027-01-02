@@ -87,7 +87,7 @@ def test_memory_cache_api_routes(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         entry = c.task_cache.record_success(
             command="Open Calculator",

@@ -4,6 +4,8 @@ import json
 import shutil
 import subprocess
 from typing import Any, Dict, List
+from app.core.security import is_true_loopback_request
+from app.core.hooks import pre_dispatch_block_check, redact_secrets
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel import Session, select
 
@@ -47,14 +49,18 @@ def antigravity_status(container: AppContainer = Depends(get_container)) -> Dict
 @router.post("/antigravity/remote-control/{action}")
 def control_remote_daemon(
     action: str,
+    request: Request,
     instance_name: str = "NEXUS-PC",
     container: AppContainer = Depends(get_container),
 ) -> Dict[str, Any]:
+    if not is_true_loopback_request(request) or request.headers.get("Authorization"):
+        raise HTTPException(status_code=403, detail="Remote-control daemon management is localhost-only.")
     if action not in {"start", "stop", "status"}:
         return {"error": "Action must be start, stop, or status."}
+    safe_name = "".join(ch for ch in instance_name if ch.isalnum() or ch in "-_ ")[:40].strip() or "NEXUS-PC"
     args = ["remote-control", action]
     if action == "start":
-        args += ["--name", instance_name, "--session"]
+        args += ["--name", safe_name, "--session"]
     res = _run_agy(args, timeout=15)
     container.vault.append_audit("antigravity_remote_control", {"action": action, "returncode": res.get("returncode")})
     return res
@@ -72,16 +78,19 @@ def dispatch_project_task(
     container: AppContainer = Depends(get_container),
     session: Session = Depends(get_session),
 ) -> Dict[str, Any]:
-    client_host = (request.client.host if request.client else "").strip().lower()
-    is_remote = client_host not in {"127.0.0.1", "::1", "localhost"}
+    is_remote = not is_true_loopback_request(request) or bool(request.headers.get("Authorization"))
     resolved_dir = payload.target_project
     mode = payload.mode
     if is_remote:
-        if payload.target_project:
-            spec = container.projects_registry.get(payload.target_project)
-            if not spec or not spec.get("local_path"):
-                raise HTTPException(status_code=403, detail="Remote dispatch requires an enabled project ID from projects_registry.json.")
-            resolved_dir = str(spec["local_path"])
+        blk = pre_dispatch_block_check(payload.command_text)
+        if not blk.allowed:
+            raise HTTPException(status_code=403, detail=blk.reason)
+        if not payload.target_project:
+            raise HTTPException(status_code=403, detail="Remote dispatch requires an enabled project ID from projects_registry.json.")
+        spec = container.projects_registry.get(payload.target_project)
+        if not spec or not spec.get("local_path"):
+            raise HTTPException(status_code=403, detail="Remote dispatch requires an enabled project ID from projects_registry.json.")
+        resolved_dir = str(spec["local_path"])
         if not container.settings.nexus_remote_agy_allow_edits:
             mode = "plan"
 
@@ -100,8 +109,9 @@ def dispatch_project_task(
         if resolved_dir:
             args += ["--add-dir", resolved_dir]
         res = _run_agy(args, timeout=int(container.settings.nexus_remote_agy_timeout_sec if is_remote else 60))
+        raw_summary = (res.get("stdout") or res.get("stderr") or "")[:2000]
         cmd_row.status = "completed" if res.get("returncode") == 0 else "failed"
-        cmd_row.result_summary = (res.get("stdout") or res.get("stderr") or "")[:2000]
+        cmd_row.result_summary = redact_secrets(raw_summary)[0] if is_remote else raw_summary
         cmd_row.finished_at = utc_now_iso()
         session.add(cmd_row)
         session.commit()

@@ -96,7 +96,8 @@ class AgentLoop:
                     "final_url": final_url,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 }
-            if (time.perf_counter() - t0) > timeout_sec:
+            remaining_sec = timeout_sec - (time.perf_counter() - t0)
+            if remaining_sec <= 0:
                 return {
                     "ok": False,
                     "status": "timeout",
@@ -107,15 +108,16 @@ class AgentLoop:
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 }
 
+            step_call_timeout = max(1.0, min(call_timeout, remaining_sec))
             try:
                 resp_msg = chat_tools_fn(
                     messages=messages,
                     tools=step_tools,
-                    timeout=call_timeout,
+                    timeout=step_call_timeout,
                     stop_event=stop_event,
                 )
             except TypeError:
-                resp_msg = chat_tools_fn(messages=messages, tools=step_tools, timeout=call_timeout)
+                resp_msg = chat_tools_fn(messages=messages, tools=step_tools, timeout=step_call_timeout)
             if resp_msg is None:
                 return {
                     "ok": False,

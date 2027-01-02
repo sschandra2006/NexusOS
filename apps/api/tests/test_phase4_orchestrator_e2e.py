@@ -26,7 +26,7 @@ def test_orchestrator_parity_across_desktop_mobile_and_relay(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         # Both desktop & mobile share the exact same control_stop fast path
         r_desk = client.post("/api/settings/local-command", json={"command": "stop"})

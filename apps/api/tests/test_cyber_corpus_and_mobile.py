@@ -30,7 +30,7 @@ def _make_client(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    return c, TestClient(app)
+    return c, TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
 
 
 def test_cyber_corpus_fts5_bm25_and_ctf_categories(tmp_path: Path):

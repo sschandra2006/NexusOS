@@ -120,7 +120,7 @@ def test_approval_edited_payload_revalidated_and_vault_upload_limits(tmp_path: P
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         bad_ext = client.post(
             "/api/documents/upload",

@@ -61,7 +61,7 @@ def test_settings_router_runs_step_graph_before_bare_open(tmp_path: Path):
 
     app.dependency_overrides[get_container] = lambda: c
     app.dependency_overrides[get_session] = _override_session
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     try:
         fake_run = {
             "ok": True,
