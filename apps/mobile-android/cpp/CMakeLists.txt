@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Expects pinned ggml-org/llama.cpp checked out at apps/mobile-android/third_party/llama.cpp
-set(LLAMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/llama.cpp")
+set(LLAMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/llama.cpp")
 if(NOT EXISTS "${LLAMA_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "llama.cpp not found at ${LLAMA_DIR}. Clone pinned tag b13897 before building.")
 endif()

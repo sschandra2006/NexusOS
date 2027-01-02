@@ -66,14 +66,14 @@ if (!appGradle.includes('kotlinOptions')) {
     `android {\n    kotlinOptions {\n        jvmTarget = '21'\n    }`
   );
 }
-if (hasLlamaSrc && !appGradle.includes('nexus_llama_jni') && !appGradle.includes('../../../cpp/CMakeLists.txt')) {
+if (hasLlamaSrc && !appGradle.includes('nexus_llama_jni') && !appGradle.includes('../../cpp/CMakeLists.txt')) {
   appGradle = appGradle.replace(
     /defaultConfig\s*\{/,
     `defaultConfig {\n        ndk {\n            abiFilters "arm64-v8a"\n        }\n        externalNativeBuild {\n            cmake {\n                arguments "-DANDROID_STL=c++_shared", "-DCMAKE_BUILD_TYPE=Release"\n            }\n        }`
   );
   appGradle = appGradle.replace(
     /buildTypes\s*\{/,
-    `externalNativeBuild {\n        cmake {\n            path file("../../../cpp/CMakeLists.txt")\n            version "3.22.1"\n        }\n    }\n    buildTypes {`
+    `externalNativeBuild {\n        cmake {\n            path file("../../cpp/CMakeLists.txt")\n            version "3.22.1"\n        }\n    }\n    buildTypes {`
   );
 }
 fs.writeFileSync(appGradlePath, appGradle, 'utf8');
